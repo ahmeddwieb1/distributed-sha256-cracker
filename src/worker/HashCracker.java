@@ -1,3 +1,5 @@
+package worker;
+
 import hashing.HashingService;
 import hashing.PasswordGenerator;
 

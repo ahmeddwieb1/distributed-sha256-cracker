@@ -1,3 +1,4 @@
+package hashing;
 
 public final class PasswordGenerator {
 
