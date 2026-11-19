@@ -1,0 +1,99 @@
+package coordinator;
+
+import common.Chunk;
+import common.ChunkLease;
+import common.ChunkStatus;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class ChunkManager {
+
+    private final List<Chunk> chunks = new ArrayList<>();
+
+    private long nextChunkId = 0;
+
+    public ChunkManager(long totalCombinations, long chunkSize) {
+
+        if (totalCombinations <= 0 || chunkSize <= 0) {
+            throw new IllegalArgumentException("Invalid keyspace");
+        }
+
+        for (long start = 0; start < totalCombinations; start += chunkSize) {
+
+            long end = Math.min(start + chunkSize, totalCombinations);
+
+            chunks.add(new Chunk(nextChunkId++, start, end));
+        }
+    }
+
+    public synchronized ChunkLease assignNext(String workerId, long leaseDuration) {
+        for (Chunk chunk : chunks) {
+            if (chunk.getStatus() == ChunkStatus.PENDING) {
+                return chunk.assign(workerId, leaseDuration);
+            }
+        }
+        return null;
+    }
+    public synchronized void completeChunk(
+            long chunkId,
+            String workerId,
+            long generation
+    ) {
+
+        Chunk chunk = findChunk(chunkId);
+
+        if (chunk == null) {
+            throw new IllegalArgumentException("Chunk not found");
+        }
+
+        chunk.complete(workerId, generation);
+    }
+    public synchronized int requeueExpiredChunks() {
+
+        int requeued = 0;
+
+        for (Chunk chunk : chunks) {
+
+            if (chunk.requeueIfExpired()) {
+                requeued++;
+            }
+        }
+
+        return requeued;
+    }
+    private Chunk findChunk(long chunkId) {
+
+        for (Chunk chunk : chunks) {
+            if (chunk.getChunkId() == chunkId) {
+                return chunk;
+            }
+        }
+
+        return null;
+    }
+    public synchronized int getTotalChunks() {
+        return chunks.size();
+    }
+
+    public synchronized long getCompletedChunks() {
+
+        return chunks.stream()
+                .filter(c -> c.getStatus() == ChunkStatus.COMPLETED)
+                .count();
+    }
+
+    public synchronized long getPendingChunks() {
+
+        return chunks.stream()
+                .filter(c -> c.getStatus() == ChunkStatus.PENDING)
+                .count();
+    }
+
+    public synchronized long getLeasedChunks() {
+
+        return chunks.stream()
+                .filter(c -> c.getStatus() == ChunkStatus.LEASED)
+                .count();
+    }
+}
