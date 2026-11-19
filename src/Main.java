@@ -33,7 +33,7 @@ public class Main {
             long startIndex = 0;
 
             for (int worker = 0; worker < THREAD_COUNT; worker++) {
-                System.out.println("chunk size: " + chunkSize+"worker " + worker);
+                System.out.println("chunk size: " + chunkSize+" worker " + worker);
                 long currentChunk = chunkSize + (worker < remainder ? 1 : 0);
                 long endIndex = startIndex + currentChunk;
 
