@@ -1,3 +1,7 @@
+import hashing.HashingService;
+import hashing.PasswordGenerator;
+import worker.HashCracker;
+
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
@@ -16,7 +20,7 @@ public class Main {
 
     public static void main(String[] args) {
 
-        byte[] targetHash = HashCracker.targetToBytes(TARGET_HEX);
+        byte[] targetHash = HashingService.targetToBytes(TARGET_HEX);
         AtomicBoolean found = new AtomicBoolean(false);
         ExecutorService executor = Executors.newFixedThreadPool(THREAD_COUNT);
         CompletionService<String> completionService = new ExecutorCompletionService<>(executor);
@@ -25,12 +29,11 @@ public class Main {
         try {
             long chunkSize = PasswordGenerator.TOTAL_COMBINATIONS / THREAD_COUNT;
             long remainder = PasswordGenerator.TOTAL_COMBINATIONS % THREAD_COUNT;
-
             // Submit one independent search task per worker.
             long startIndex = 0;
 
             for (int worker = 0; worker < THREAD_COUNT; worker++) {
-
+                System.out.println("chunk size: " + chunkSize+"worker " + worker);
                 long currentChunk = chunkSize + (worker < remainder ? 1 : 0);
                 long endIndex = startIndex + currentChunk;
 
