@@ -13,7 +13,7 @@ public class ChunkTest {
         // Test 2: Assign chunk
         ChunkLease lease = chunk.assign("worker-1", 10000);
 
-        assert chunk.getStatus() == ChunkStatus.LEASED;
+        assert chunk.getStatus() == ChunkStatus.ASSIGNED;
         assert lease.getWorkerId().equals("worker-1");
         assert lease.getGeneration() == 1;
         System.out.println("Test 2 PASS");

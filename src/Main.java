@@ -14,8 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class Main {
 
     private static final String TARGET_HEX =
-            "fd5f56b40a79a385708428e7b32ab996a681100a166a2206e750eb4819186145";
-
+            "fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145";
     private static final int THREAD_COUNT = Runtime.getRuntime().availableProcessors();
 
     public static void main(String[] args) {
@@ -53,7 +52,6 @@ public class Main {
 
                 if (password != null) {
                     result = password;
-                    found.set(true);
                     break;
                 }
             }

@@ -12,17 +12,13 @@ public class ChunkManager {
     private final List<Chunk> chunks = new ArrayList<>();
 
     private long nextChunkId = 0;
-
+    // determine the end by cal start + chunksize and create chunks and put in arraylist
     public ChunkManager(long totalCombinations, long chunkSize) {
-
         if (totalCombinations <= 0 || chunkSize <= 0) {
             throw new IllegalArgumentException("Invalid keyspace");
         }
-
         for (long start = 0; start < totalCombinations; start += chunkSize) {
-
             long end = Math.min(start + chunkSize, totalCombinations);
-
             chunks.add(new Chunk(nextChunkId++, start, end));
         }
     }
@@ -35,41 +31,29 @@ public class ChunkManager {
         }
         return null;
     }
-    public synchronized void completeChunk(
-            long chunkId,
-            String workerId,
-            long generation
-    ) {
-
-        Chunk chunk = findChunk(chunkId);
-
+    public synchronized void completeChunk(long chunkId, String workerId, long generation) {
+        Chunk chunk = findChunkByChunkId(chunkId);
         if (chunk == null) {
             throw new IllegalArgumentException("Chunk not found");
         }
-
         chunk.complete(workerId, generation);
     }
+
     public synchronized int requeueExpiredChunks() {
-
         int requeued = 0;
-
         for (Chunk chunk : chunks) {
-
             if (chunk.requeueIfExpired()) {
                 requeued++;
             }
         }
-
         return requeued;
     }
-    private Chunk findChunk(long chunkId) {
-
+    private Chunk findChunkByChunkId(long chunkId) {
         for (Chunk chunk : chunks) {
             if (chunk.getChunkId() == chunkId) {
                 return chunk;
             }
         }
-
         return null;
     }
     public synchronized int getTotalChunks() {
@@ -93,7 +77,7 @@ public class ChunkManager {
     public synchronized long getLeasedChunks() {
 
         return chunks.stream()
-                .filter(c -> c.getStatus() == ChunkStatus.LEASED)
+                .filter(c -> c.getStatus() == ChunkStatus.ASSIGNED)
                 .count();
     }
 }

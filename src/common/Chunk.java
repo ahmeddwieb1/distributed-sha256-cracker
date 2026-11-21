@@ -45,6 +45,7 @@ public class Chunk {
     public ChunkLease getLease() {
         return lease;
     }
+    //    assign chunk to worker
     public ChunkLease assign(String workerId, long leaseDuration) {
         if (status != ChunkStatus.PENDING) {
             throw new IllegalStateException("Chunk is not available");
@@ -52,7 +53,7 @@ public class Chunk {
         generation++;
         long expiresAt = System.currentTimeMillis() + leaseDuration;
         lease = new ChunkLease(chunkId, workerId, generation, expiresAt );
-        status = ChunkStatus.LEASED;
+        status = ChunkStatus.ASSIGNED;
         return lease;
     }
 
@@ -64,8 +65,9 @@ public class Chunk {
         status = ChunkStatus.COMPLETED;
         lease = null;
     }
+    // work when worker down or timeout change state form Leased
     public boolean requeueIfExpired() {
-        if (status != ChunkStatus.LEASED) {
+        if (status != ChunkStatus.ASSIGNED) {
             return false;
         }
         if (!lease.isExpired(System.currentTimeMillis())) {
@@ -84,7 +86,7 @@ public class Chunk {
     }
 
     private void validateLease(String workerId, long generation) {
-        if (status != ChunkStatus.LEASED
+        if (status != ChunkStatus.ASSIGNED
                 || lease == null
                 || !lease.getWorkerId().equals(workerId)
                 || lease.getGeneration() != generation) {

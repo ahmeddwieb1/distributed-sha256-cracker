@@ -2,7 +2,7 @@ package common;
 
 public enum ChunkStatus {
     PENDING,
-    LEASED,
+    ASSIGNED,
     COMPLETED,
     CANCELLED
 }

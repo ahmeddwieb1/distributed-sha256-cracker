@@ -3,6 +3,7 @@ package worker;
 import hashing.HashingService;
 import hashing.PasswordGenerator;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -20,11 +21,10 @@ public final class HashCracker {
      *
      * @return the matching password, or {@code null} if this range has no match
      */
-    public static String searchRange(long start, long end, byte[] targetHash, AtomicBoolean found) {
+    public static String searchRange(long start, long end, byte[] targetHash, AtomicBoolean found, AtomicBoolean cancelled) {
         MessageDigest digest = DIGEST.get();
         for (long i = start; i < end; i++) {
-            // Stop if another worker found the result.
-            if (found.get()) {
+            if (found.get() || cancelled.get() || Thread.currentThread().isInterrupted()) {
                 return null;
             }
             String password = PasswordGenerator.indexToPassword(i, PasswordGenerator.PASSWORD_LENGTH);
