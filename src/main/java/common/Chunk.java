@@ -1,5 +1,4 @@
 package common;
-
 public class Chunk {
 
     private final long chunkId;
@@ -45,7 +44,7 @@ public class Chunk {
     public ChunkLease getLease() {
         return lease;
     }
-    //    assign chunk to worker
+    //    assign chunk to main.java.worker
     public ChunkLease assign(String workerId, long leaseDuration) {
         if (status != ChunkStatus.PENDING) {
             throw new IllegalStateException("Chunk is not available");
@@ -65,7 +64,7 @@ public class Chunk {
         status = ChunkStatus.COMPLETED;
         lease = null;
     }
-    // work when worker down or timeout change state form Leased
+    // work when main.java.worker down or timeout change state form Leased
     public boolean requeueIfExpired() {
         if (status != ChunkStatus.ASSIGNED) {
             return false;

@@ -3,7 +3,6 @@ package worker;
 import hashing.HashingService;
 import hashing.PasswordGenerator;
 
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -29,7 +28,7 @@ public final class HashCracker {
             }
             String password = PasswordGenerator.indexToPassword(i, PasswordGenerator.PASSWORD_LENGTH);
             if (HashingService.matches(password, targetHash)) {
-                // Only one worker can claim the result.
+                // Only one main.java.worker can claim the result.
                 if (found.compareAndSet(false, true)) {
                     return password;
                 }

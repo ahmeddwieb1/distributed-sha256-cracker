@@ -1,6 +1,7 @@
+
+
 import hashing.HashingService;
 import hashing.PasswordGenerator;
-import worker.HashCracker;
 
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutionException;
@@ -39,7 +40,7 @@ public class Main {
                 final long workerStart = startIndex;
                 final long workerEnd = endIndex;
 
-                completionService.submit(() -> HashCracker.searchRange(workerStart, workerEnd, targetHash, found));
+//                completionService.submit(() -> HashCracker.searchRange(workerStart, workerEnd, targetHash, found));
                 startIndex = endIndex;
             }
 

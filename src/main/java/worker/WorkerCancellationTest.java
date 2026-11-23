@@ -1,6 +1,7 @@
 package worker;
 
 import common.Chunk;
+
 import java.util.concurrent.*;
 
 public class WorkerCancellationTest {
