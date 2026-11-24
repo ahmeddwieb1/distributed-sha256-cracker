@@ -1,30 +1,50 @@
+
 package coordinator;
-import java.util.concurrent.atomic.AtomicBoolean;
+
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class CoordinatorServer implements AutoCloseable {
 
-//  todo : learn more about ServerSocket and AutoCloseable and ExecutorService
     private final ServerSocket serverSocket;
     private final ExecutorService clientPool;
     private final Set<Socket> activeConnections = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean(false);
-//  todo what is the volatile
+
+    //  todo what is the volatile
+    private final ChunkManager chunkManager;
+    private final WorkerRegistry workerRegistry;
+    private final long leaseDuration;
+
     private volatile boolean running;
 
-    public CoordinatorServer(int port) throws IOException {
+    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, long leaseDuration) throws IOException {
+        this.chunkManager = Objects.requireNonNull(
+                chunkManager, "ChunkManager is required"
+        );
+        this.workerRegistry = Objects.requireNonNull(workerRegistry, "WorkerRegistry is required");
+        if (leaseDuration <= 0) {
+            throw new IllegalArgumentException("Lease duration must be positive");
+        }
+        this.leaseDuration = leaseDuration;
         this.serverSocket = new ServerSocket(port);
         this.clientPool = Executors.newCachedThreadPool();
     }
 
     public void start() throws IOException {
+        if (closed.get()) {
+            throw new IllegalStateException("Server is already closed");
+        }
+
         if (running) {
             throw new IllegalStateException("Server is already running");
         }
@@ -37,9 +57,24 @@ public class CoordinatorServer implements AutoCloseable {
                 Socket clientSocket = serverSocket.accept();
                 System.out.println("New connection: " + clientSocket.getRemoteSocketAddress());
                 activeConnections.add(clientSocket);
-                clientPool.submit(
-                        new ClientHandler(clientSocket, activeConnections)
-                );
+
+                try {
+                    clientPool.execute(
+                            new ClientHandler(
+                                    clientSocket,
+                                    activeConnections,
+                                    chunkManager,
+                                    workerRegistry,
+                                    leaseDuration
+                            )
+                    );
+                } catch (RejectedExecutionException e) {
+                    activeConnections.remove(clientSocket);
+                    clientSocket.close();
+                    if (running) {
+                        throw e;
+                    }
+                }
             }
         } catch (SocketException e) {
             if (running) {
@@ -73,12 +108,5 @@ public class CoordinatorServer implements AutoCloseable {
         activeConnections.clear();
         clientPool.shutdownNow();
         System.out.println("Coordinator stopped.");
-    }
-
-    public static void main(String[] args) throws IOException {
-        int port = 5000;
-        CoordinatorServer server = new CoordinatorServer(port);
-        Runtime.getRuntime().addShutdownHook(new Thread(server::close));
-        server.start();
     }
 }

@@ -1,6 +1,7 @@
 package coordinator;
 
 import common.Chunk;
+import common.ChunkAssignment;
 import common.ChunkLease;
 import common.ChunkStatus;
 
@@ -17,9 +18,10 @@ public class ChunkManager {
         if (totalCombinations <= 0 || chunkSize <= 0) {
             throw new IllegalArgumentException("Invalid keyspace");
         }
-        for (long start = 0; start < totalCombinations; start += chunkSize) {
-            long end = Math.min(start + chunkSize, totalCombinations);
+        for (long start = 0; start < totalCombinations;) {
+            long end = start + Math.min(chunkSize, totalCombinations - start);
             chunks.add(new Chunk(nextChunkId++, start, end));
+            start = end;
         }
     }
 
@@ -31,6 +33,22 @@ public class ChunkManager {
         }
         return null;
     }
+
+    public synchronized ChunkAssignment assignNextAssignment(String workerId, long leaseDuration) {
+        for (Chunk chunk : chunks) {
+            if (chunk.getStatus() == ChunkStatus.PENDING) {
+                ChunkLease lease = chunk.assign(workerId, leaseDuration);
+                return new ChunkAssignment(
+                        chunk.getChunkId(),
+                        chunk.getStart(),
+                        chunk.getEnd(),
+                        lease
+                );
+            }
+        }
+        return null;
+    }
+
     public synchronized void completeChunk(long chunkId, String workerId, long generation) {
         Chunk chunk = findChunkByChunkId(chunkId);
         if (chunk == null) {
@@ -48,6 +66,7 @@ public class ChunkManager {
         }
         return requeued;
     }
+
     private Chunk findChunkByChunkId(long chunkId) {
         for (Chunk chunk : chunks) {
             if (chunk.getChunkId() == chunkId) {
@@ -56,6 +75,7 @@ public class ChunkManager {
         }
         return null;
     }
+
     public synchronized int getTotalChunks() {
         return chunks.size();
     }

@@ -1,92 +1,53 @@
 
-
-import hashing.HashingService;
+import coordinator.ChunkManager;
+import coordinator.CoordinatorServer;
+import coordinator.WorkerRegistry;
 import hashing.PasswordGenerator;
-
-import java.util.concurrent.CompletionService;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorCompletionService;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Main {
 
-    private static final String TARGET_HEX =
-            "fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145";
-    private static final int THREAD_COUNT = Runtime.getRuntime().availableProcessors();
+    private static final int PORT = 5000;
+
+    // Lease duration: 30 seconds
+    private static final long LEASE_DURATION = 30_000L;
+
+    // Aim for around 1000 chunks to allow work distribution
+    // across multiple workers.
+    private static final long TARGET_CHUNK_COUNT = 1_000L;
 
     public static void main(String[] args) {
 
-        byte[] targetHash = HashingService.targetToBytes(TARGET_HEX);
-        AtomicBoolean found = new AtomicBoolean(false);
-        ExecutorService executor = Executors.newFixedThreadPool(THREAD_COUNT);
-        CompletionService<String> completionService = new ExecutorCompletionService<>(executor);
-        long startTime = System.nanoTime();
+        long totalCombinations = PasswordGenerator.TOTAL_COMBINATIONS;
+
+        if (totalCombinations <= 0) {
+            throw new IllegalStateException("Total combinations must be greater than zero.");
+        }
+
+        long chunkSize = Math.max(1L, totalCombinations / TARGET_CHUNK_COUNT
+        );
+
+        ChunkManager chunkManager = new ChunkManager(totalCombinations, chunkSize);
+
+        WorkerRegistry workerRegistry = new WorkerRegistry();
 
         try {
-            long chunkSize = PasswordGenerator.TOTAL_COMBINATIONS / THREAD_COUNT;
-            long remainder = PasswordGenerator.TOTAL_COMBINATIONS % THREAD_COUNT;
-            // Submit one independent search task per worker.
-            long startIndex = 0;
+            CoordinatorServer server = new CoordinatorServer(
+                    PORT,
+                    chunkManager,
+                    workerRegistry,
+                    LEASE_DURATION
+            );
 
-            for (int worker = 0; worker < THREAD_COUNT; worker++) {
-                System.out.println("chunk size: " + chunkSize+" worker " + worker);
-                long currentChunk = chunkSize + (worker < remainder ? 1 : 0);
-                long endIndex = startIndex + currentChunk;
+            Runtime.getRuntime().addShutdownHook(new Thread(server::close));
 
-                final long workerStart = startIndex;
-                final long workerEnd = endIndex;
+            System.out.println("Total combinations: " + totalCombinations);
+            System.out.println("Chunk size: " + chunkSize);
+            System.out.println("Total chunks: " + chunkManager.getTotalChunks());
+            server.start();
 
-//                completionService.submit(() -> HashCracker.searchRange(workerStart, workerEnd, targetHash, found));
-                startIndex = endIndex;
-            }
-
-            String result = null;
-
-            // Collect results as workers complete.
-            for (int i = 0; i < THREAD_COUNT; i++) {
-                Future<String> future = completionService.take();
-                String password = future.get();
-
-                if (password != null) {
-                    result = password;
-                    break;
-                }
-            }
-
-            long endTime = System.nanoTime();
-            double elapsedSeconds = (endTime - startTime) / 1_000_000_000.0;
-
-            if (result != null) {
-                System.out.println("[+] Password found: " + result);
-            } else {
-                System.out.println("[-] Password not found.");
-            }
-
-            System.out.printf("Execution time: %.3f seconds%n", elapsedSeconds);
-
-            System.out.println("Worker threads: " + THREAD_COUNT);
-
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            System.err.println("Search interrupted.");
-        } catch (ExecutionException e) {
-            System.err.println("Worker failed: " + e.getCause());
-        } finally {
-            // Stop remaining tasks and release executor resources.
-            executor.shutdownNow();
-
-            try {
-                if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
-                    System.err.println("Some workers did not terminate.");
-                }
-            } catch (InterruptedException e) {
-                executor.shutdownNow();
-                Thread.currentThread().interrupt();
-            }
+        } catch (Exception e) {
+            System.err.println("Coordinator failed: " + e.getMessage());
+            e.printStackTrace();
         }
     }
 }
