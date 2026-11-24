@@ -1,6 +1,7 @@
 
 import coordinator.ChunkManager;
 import coordinator.CoordinatorServer;
+import coordinator.CoordinatorState;
 import coordinator.WorkerRegistry;
 import hashing.PasswordGenerator;
 
@@ -13,7 +14,7 @@ public class Main {
 
     // Aim for around 1000 chunks to allow work distribution
     // across multiple workers.
-    private static final long TARGET_CHUNK_COUNT = 1_000L;
+    private static final long TARGET_CHUNK_COUNT = 1_0L;
 
     public static void main(String[] args) {
 
@@ -29,12 +30,13 @@ public class Main {
         ChunkManager chunkManager = new ChunkManager(totalCombinations, chunkSize);
 
         WorkerRegistry workerRegistry = new WorkerRegistry();
-
+        CoordinatorState coordinatorState = new CoordinatorState();
         try {
             CoordinatorServer server = new CoordinatorServer(
                     PORT,
                     chunkManager,
                     workerRegistry,
+                    coordinatorState,
                     LEASE_DURATION
             );
 
@@ -44,7 +46,9 @@ public class Main {
             System.out.println("Chunk size: " + chunkSize);
             System.out.println("Total chunks: " + chunkManager.getTotalChunks());
             server.start();
-
+            if (coordinatorState.isPasswordFound()) {
+                System.out.println("Final password: " + coordinatorState.getFoundPassword());
+            }
         } catch (Exception e) {
             System.err.println("Coordinator failed: " + e.getMessage());
             e.printStackTrace();

@@ -113,6 +113,7 @@ public class WorkerClient implements AutoCloseable {
 
                 Chunk chunk = new Chunk(chunkId, start, end);
                 String foundPassword = null; // استبدلها بـ: worker.processChunk(chunk, targetHash);
+//                String foundPassword =  worker.processChunk(chunk, targetHash);
 
                 var resultPayload = factory.objectNode()
                         .put("workerId", workerId)
@@ -125,6 +126,18 @@ public class WorkerClient implements AutoCloseable {
 
                 String resultReqId = UUID.randomUUID().toString();
                 client.send(new Message(MessageType.CHUNK_RESULT, resultReqId, resultPayload));
+                Message resultAck = client.receive();
+
+                if (resultAck == null) {
+                    System.out.println("Server closed connection before RESULT_ACK");
+                    return;
+                }
+                System.out.println("Received: " + resultAck.getType() + " | payload: " + resultAck.getPayload());
+                if (resultAck.getType() == MessageType.RESULT_ACK) {
+                    System.out.println("Chunk result accepted by Coordinator.");
+                } else if (resultAck.getType() == MessageType.ERROR) {
+                    System.out.println("Chunk result rejected: " + resultAck.getPayload());
+                }
                 System.out.println("Sent CHUNK_RESULT for chunkId=" + chunkId + " | found=" + (foundPassword != null));
             }
         }

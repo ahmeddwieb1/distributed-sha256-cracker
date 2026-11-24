@@ -4,6 +4,7 @@ package coordinator;
 import common.ChunkAssignment;
 import common.Message;
 import common.MessageType;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -24,6 +25,7 @@ public class ClientHandler implements Runnable {
     private final Set<Socket> activeConnections;
     private final ChunkManager chunkManager;
     private final WorkerRegistry workerRegistry;
+    private final CoordinatorState coordinatorState;
     private final long leaseDuration;
 
     private String workerId;
@@ -33,12 +35,14 @@ public class ClientHandler implements Runnable {
             Set<Socket> activeConnections,
             ChunkManager chunkManager,
             WorkerRegistry workerRegistry,
+            CoordinatorState coordinatorState,
             long leaseDuration
     ) {
         this.socket = socket;
         this.activeConnections = activeConnections;
         this.chunkManager = chunkManager;
         this.workerRegistry = workerRegistry;
+        this.coordinatorState = coordinatorState;
         this.leaseDuration = leaseDuration;
     }
 
@@ -91,6 +95,9 @@ public class ClientHandler implements Runnable {
             case REQUEST_CHUNK:
                 handleChunkRequest(message, writer);
                 break;
+            case CHUNK_RESULT:
+                handleChunkResult(message, writer);
+                break;
             default:
                 sendError(
                         writer,
@@ -107,7 +114,7 @@ public class ClientHandler implements Runnable {
             return;
         }
 
-        var payload = message.getPayload();
+        JsonNode payload = message.getPayload();
 
         if (payload == null
                 || !payload.hasNonNull("hostname")
@@ -117,14 +124,21 @@ public class ClientHandler implements Runnable {
             return;
         }
 
-        String hostname = payload.get("hostname").asText();
+        JsonNode threadCountNode = payload.get("threadCount");
 
-        if (!payload.get("threadCount").canConvertToInt()) {
-            sendError(writer, message.getRequestId(), "threadCount must be an integer");
+        if (!threadCountNode.isIntegralNumber()
+                || !threadCountNode.canConvertToInt()) {
+
+            sendError(
+                    writer,
+                    message.getRequestId(),
+                    "threadCount must be an integer"
+            );
             return;
         }
 
-        int threadCount = payload.get("threadCount").asInt();
+        String hostname = payload.get("hostname").asText();
+        int threadCount = threadCountNode.asInt();
 
         String deviceType = payload.hasNonNull("deviceType")
                 ? payload.get("deviceType").asText()
@@ -184,6 +198,141 @@ public class ClientHandler implements Runnable {
                 assignment.getChunkId(),
                 workerId
         );
+    }
+
+    private void handleChunkResult(
+            Message message,
+            BufferedWriter writer
+    ) throws IOException {
+
+        if (workerId == null) {
+            sendError(
+                    writer,
+                    message.getRequestId(),
+                    "Worker must register before submitting results"
+            );
+            return;
+        }
+
+        JsonNode payload = message.getPayload();
+
+        if (payload == null
+                || !payload.hasNonNull("workerId")
+                || !payload.hasNonNull("chunkId")
+                || !payload.hasNonNull("generation")
+                || !payload.hasNonNull("found")) {
+
+            sendError(
+                    writer,
+                    message.getRequestId(),
+                    "CHUNK_RESULT requires workerId, chunkId, generation and found"
+            );
+            return;
+        }
+
+        if (!workerId.equals(payload.get("workerId").asText())) {
+            sendError(
+                    writer,
+                    message.getRequestId(),
+                    "Worker ID does not match this connection"
+            );
+            return;
+        }
+
+        JsonNode chunkIdNode = payload.get("chunkId");
+        JsonNode generationNode = payload.get("generation");
+        JsonNode foundNode = payload.get("found");
+
+        if (!chunkIdNode.isIntegralNumber()
+                || !chunkIdNode.canConvertToLong()
+                || !generationNode.isIntegralNumber()
+                || !generationNode.canConvertToLong()
+                || !foundNode.isBoolean()) {
+
+            sendError(
+                    writer,
+                    message.getRequestId(),
+                    "Invalid CHUNK_RESULT field types"
+            );
+            return;
+        }
+
+        long chunkId = chunkIdNode.asLong();
+        long generation = generationNode.asLong();
+        boolean found = foundNode.asBoolean();
+
+        String password = null;
+
+        if (found) {
+
+            if (!payload.hasNonNull("password")
+                    || !payload.get("password").isTextual()
+                    || payload.get("password").asText().isBlank()) {
+
+                sendError(
+                        writer,
+                        message.getRequestId(),
+                        "Password is required when found is true"
+                );
+                return;
+            }
+
+            password = payload.get("password").asText();
+        }
+
+        try {
+
+            // Validate ownership, generation and lease expiration.
+            // Only then mark the chunk as completed.
+            chunkManager.completeChunk(
+                    chunkId,
+                    workerId,
+                    generation
+            );
+
+            boolean passwordRecorded = false;
+
+            if (found) {
+                passwordRecorded =
+                        coordinatorState.reportPassword(password);
+            }
+
+            ObjectNode responsePayload = MAPPER.createObjectNode();
+
+            responsePayload.put("accepted", true);
+            responsePayload.put("workerId", workerId);
+            responsePayload.put("chunkId", chunkId);
+            responsePayload.put("found", found);
+            responsePayload.put("passwordRecorded", passwordRecorded);
+
+            sendMessage(
+                    writer,
+                    MessageType.RESULT_ACK,
+                    message.getRequestId(),
+                    responsePayload
+            );
+
+            System.out.printf(
+                    "[Coordinator] Completed chunk %d from worker %s | found=%s%n",
+                    chunkId,
+                    workerId,
+                    found
+            );
+
+            if (passwordRecorded) {
+                System.out.println(
+                        "[Coordinator] Target password found: " + password
+                );
+            }
+
+        } catch (IllegalArgumentException | IllegalStateException e) {
+
+            sendError(
+                    writer,
+                    message.getRequestId(),
+                    "Chunk result rejected: " + e.getMessage()
+            );
+        }
     }
 
     private void sendError(BufferedWriter writer, String requestId, String errorMessage) throws IOException {

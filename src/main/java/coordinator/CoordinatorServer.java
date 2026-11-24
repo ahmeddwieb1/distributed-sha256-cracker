@@ -19,7 +19,7 @@ public class CoordinatorServer implements AutoCloseable {
     private final ExecutorService clientPool;
     private final Set<Socket> activeConnections = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean(false);
-
+    private final CoordinatorState coordinatorState;
     //  todo what is the volatile
     private final ChunkManager chunkManager;
     private final WorkerRegistry workerRegistry;
@@ -27,11 +27,12 @@ public class CoordinatorServer implements AutoCloseable {
 
     private volatile boolean running;
 
-    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, long leaseDuration) throws IOException {
+    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration) throws IOException {
         this.chunkManager = Objects.requireNonNull(
                 chunkManager, "ChunkManager is required"
         );
         this.workerRegistry = Objects.requireNonNull(workerRegistry, "WorkerRegistry is required");
+        this.coordinatorState = Objects.requireNonNull(coordinatorState, "coordinatorState is required");
         if (leaseDuration <= 0) {
             throw new IllegalArgumentException("Lease duration must be positive");
         }
@@ -65,6 +66,7 @@ public class CoordinatorServer implements AutoCloseable {
                                     activeConnections,
                                     chunkManager,
                                     workerRegistry,
+                                    coordinatorState,
                                     leaseDuration
                             )
                     );

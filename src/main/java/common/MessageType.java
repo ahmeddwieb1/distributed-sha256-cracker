@@ -6,6 +6,7 @@ public enum MessageType {
     REQUEST_CHUNK,
     CHUNK_ASSIGNMENT,
     CHUNK_RESULT,
+    RESULT_ACK,
     HEARTBEAT,
     ABORT,
     WAIT,
