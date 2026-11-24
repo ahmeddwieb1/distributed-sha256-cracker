@@ -25,15 +25,6 @@ public class ChunkManager {
         }
     }
 
-    public synchronized ChunkLease assignNext(String workerId, long leaseDuration) {
-        for (Chunk chunk : chunks) {
-            if (chunk.getStatus() == ChunkStatus.PENDING) {
-                return chunk.assign(workerId, leaseDuration);
-            }
-        }
-        return null;
-    }
-
     public synchronized ChunkAssignment assignNextAssignment(String workerId, long leaseDuration) {
         for (Chunk chunk : chunks) {
             if (chunk.getStatus() == ChunkStatus.PENDING) {
