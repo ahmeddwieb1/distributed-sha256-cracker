@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import common.Chunk;
 import common.Message;
 import common.MessageType;
+import hashing.HashingService;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -62,14 +63,19 @@ public class WorkerClient implements AutoCloseable {
     }
 
     public static void main(String[] args) throws Exception {
+        long startNs = System.nanoTime();
         String host = args.length > 0 ? args[0] : "127.0.0.1";
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 5000;
         int threadCount = Runtime.getRuntime().availableProcessors();
 
+        String TARGET_HEX = "ae3c6b853e2ceac1b0a05b70a394d5076cc0045afe455a6c0b11a8e619d60d96";
 
+        byte[] targetHash = HashingService.targetToBytes(TARGET_HEX);
+
+        var factory = JsonNodeFactory.instance;
 
         try (WorkerClient client = new WorkerClient(host, port)) {
-            var factory = JsonNodeFactory.instance;
+            // ---------------- REGISTER ----------------
 
             String regReqId = UUID.randomUUID().toString();
             var regPayload = factory.objectNode()
@@ -79,67 +85,120 @@ public class WorkerClient implements AutoCloseable {
 
             client.send(new Message(MessageType.REGISTER, regReqId, regPayload));
             Message ack = client.receive();
-            if (ack == null) {
-                System.out.println("Server closed connection before REGISTER_ACK");
-                return;
+            if (ack == null || ack.getType() != MessageType.REGISTER_ACK) {
+                throw new IllegalStateException("Worker registration failed: " + (ack == null ? "Connection closed" : ack.getPayload()));
             }
-            System.out.println("Received: " + ack.getType() + " | payload: " + ack.getPayload());
-            if (ack.getType() != MessageType.REGISTER_ACK || ack.getPayload() == null || !ack.getPayload().hasNonNull("workerId")) {
-                return;
+
+            String workerId = ack.getPayload().path("workerId").asText();
+
+            if (workerId.isBlank()) {
+                throw new IllegalStateException("Invalid workerId");
             }
-            String workerId = ack.getPayload().get("workerId").asText();
 
-            String chunkReqId = UUID.randomUUID().toString();
-            var chunkPayload = factory.objectNode().put("workerId", workerId);
-            client.send(new Message(MessageType.REQUEST_CHUNK, chunkReqId, chunkPayload));
+            System.out.println("Registered worker: " + workerId);
 
-            Message resp = client.receive();
-            if (resp == null) {
-                System.out.println("Server closed connection before chunk response");
-                return;
-            }
-            System.out.println("Received: " + resp.getType() + " | payload: " + resp.getPayload());
+            // One Worker instance reuses its thread pool across chunks.
+            Worker worker = new Worker(workerId, threadCount);
 
-            if (resp.getType() == MessageType.CHUNK_ASSIGNMENT && resp.getPayload() != null) {
-                var p = resp.getPayload();
-                long chunkId = p.path("chunkId").asLong();
-                long start = p.path("start").asLong();
-                long end = p.path("end").asLong();
-                long generation = p.path("generation").asLong();
-                long expiresAt = p.path("expiresAt").asLong();
+            long totalChunksProcessed = 0;
 
-                System.out.printf("Assigned -> chunkId=%d, start=%d, end=%d, generation=%d, expiresAt=%d%n",
-                        chunkId, start, end, generation, expiresAt);
+            try {
 
-                Chunk chunk = new Chunk(chunkId, start, end);
-                String foundPassword = null; // استبدلها بـ: worker.processChunk(chunk, targetHash);
-//                String foundPassword =  worker.processChunk(chunk, targetHash);
+                // ---------------- WORK LOOP ----------------
 
-                var resultPayload = factory.objectNode()
-                        .put("workerId", workerId)
-                        .put("chunkId", chunkId)
-                        .put("generation", generation)
-                        .put("found", foundPassword != null);
-                if (foundPassword != null) {
-                    resultPayload.put("password", foundPassword);
+                while (true) {
+                    String requestId = UUID.randomUUID().toString();
+
+                    var requestPayload = factory.objectNode().put("workerId", workerId);
+
+                    client.send(new Message(MessageType.REQUEST_CHUNK, requestId, requestPayload));
+
+                    Message response = client.receive();
+
+                    if (response == null) {
+                        System.out.println("Coordinator disconnected.");
+                        break;
+                    }
+
+                    switch (response.getType()) {
+                        case WAIT:
+                            System.out.println("No chunks available. Waiting...");
+                            Thread.sleep(500);
+                            continue;
+                        case DONE:
+                            System.out.println("All chunks completed.");
+                            break;
+                        case ABORT:
+                            System.out.println("Received ABORT: " + response.getPayload());
+                            break;
+                        case ERROR:
+                            throw new IllegalStateException("Coordinator error: " + response.getPayload());
+
+                        case CHUNK_ASSIGNMENT:
+
+                            var p = response.getPayload();
+
+                            long chunkId = p.path("chunkId").asLong();
+                            long start = p.path("start").asLong();
+                            long end = p.path("end").asLong();
+                            long generation = p.path("generation").asLong();
+
+                            System.out.printf("Assigned chunk %d | range [%d, %d)%n", chunkId, start, end);
+
+                            Chunk chunk = new Chunk(chunkId, start, end);
+
+                            long chunkStartNs = System.nanoTime();
+
+                            String foundPassword = worker.processChunk(chunk, targetHash);
+
+                            long elapsedMs = (System.nanoTime() - chunkStartNs) / 1_000_000;
+
+                            System.out.printf("Chunk %d processed in %d ms | found=%b%n", chunkId, elapsedMs, foundPassword != null);
+
+                            var resultPayload = factory.objectNode()
+                                    .put("workerId", workerId)
+                                    .put("chunkId", chunkId)
+                                    .put("generation", generation)
+                                    .put("found", foundPassword != null);
+                            if (foundPassword != null) {
+                                resultPayload.put("password", foundPassword);
+                            }
+
+                            String resultRequestId = UUID.randomUUID().toString();
+                            client.send(new Message(MessageType.CHUNK_RESULT, resultRequestId, resultPayload));
+
+                            Message resultAck = client.receive();
+
+                            if (resultAck == null) {
+                                throw new IllegalStateException("Connection closed before RESULT_ACK");
+                            }
+                            if (resultAck.getType() != MessageType.RESULT_ACK) {
+                                throw new IllegalStateException("Chunk result rejected: " + resultAck.getPayload());
+                            }
+                            totalChunksProcessed++;
+                            System.out.printf("Chunk %d accepted. Total processed: %d%n", chunkId, totalChunksProcessed);
+                            if (foundPassword != null) {
+                                System.out.println("Password found: " + foundPassword);
+                                break;
+                            }
+                            continue;
+                        default:
+                            throw new IllegalStateException("Unexpected response: " + response.getType());
+                    }
+                    // DONE or ABORT
+                    break;
                 }
-
-                String resultReqId = UUID.randomUUID().toString();
-                client.send(new Message(MessageType.CHUNK_RESULT, resultReqId, resultPayload));
-                Message resultAck = client.receive();
-
-                if (resultAck == null) {
-                    System.out.println("Server closed connection before RESULT_ACK");
-                    return;
-                }
-                System.out.println("Received: " + resultAck.getType() + " | payload: " + resultAck.getPayload());
-                if (resultAck.getType() == MessageType.RESULT_ACK) {
-                    System.out.println("Chunk result accepted by Coordinator.");
-                } else if (resultAck.getType() == MessageType.ERROR) {
-                    System.out.println("Chunk result rejected: " + resultAck.getPayload());
-                }
-                System.out.println("Sent CHUNK_RESULT for chunkId=" + chunkId + " | found=" + (foundPassword != null));
+            } finally {
+                worker.close();
             }
+
+            long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
+
+            System.out.println("--------------------------------");
+            System.out.println("Worker finished.");
+            System.out.println("Chunks processed: " + totalChunksProcessed);
+            System.out.println("Total execution time: " + elapsedMs + " ms");
         }
     }
+
 }

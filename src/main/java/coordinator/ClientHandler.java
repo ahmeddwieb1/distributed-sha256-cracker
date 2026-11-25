@@ -167,16 +167,46 @@ public class ClientHandler implements Runnable {
             sendError(writer, message.getRequestId(), "Worker must register before requesting chunks");
             return;
         }
+        // 1. Stop workers if the target password has been found.
+        if (coordinatorState.isPasswordFound()) {
+
+            ObjectNode responsePayload = MAPPER.createObjectNode();
+            responsePayload.put("message", "Target password has been found");
+
+            sendMessage(writer, MessageType.ABORT, message.getRequestId(), responsePayload);
+            return;
+        }
+
+        // 2. Try to assign the next available chunk.
         ChunkAssignment assignment = chunkManager.assignNextAssignment(workerId, leaseDuration);
 
         if (assignment == null) {
+            long completedChunks = chunkManager.getCompletedChunks();
+            int totalChunks = chunkManager.getTotalChunks();
+
+            // 3. All chunks have been completed.
+            if (completedChunks == totalChunks) {
+
+                ObjectNode responsePayload = MAPPER.createObjectNode();
+                responsePayload.put("message", "All chunks completed");
+                responsePayload.put("completedChunks", completedChunks);
+                responsePayload.put("totalChunks", totalChunks);
+
+                sendMessage(writer, MessageType.DONE, message.getRequestId(), responsePayload);
+                return;
+            }
+
+            // 4. No available chunks, but work is still in progress.
             ObjectNode responsePayload = MAPPER.createObjectNode();
             responsePayload.put("message", "No chunks currently available");
+            responsePayload.put("completedChunks", completedChunks);
+            responsePayload.put("totalChunks", totalChunks);
 
             sendMessage(writer, MessageType.WAIT, message.getRequestId(), responsePayload);
             return;
         }
 
+        // 5. Send chunk assignment.
         ObjectNode responsePayload = MAPPER.createObjectNode();
 
         responsePayload.put("workerId", workerId);

@@ -22,6 +22,7 @@ public class Worker implements AutoCloseable {
         this.workerId = workerId;
         this.threadCount = threadCount;
         this.executor = Executors.newFixedThreadPool(threadCount);
+        System.out.printf("Worker %s initialized with %d threads%n", workerId, threadCount);
     }
 
     //    Implement Chunk Execution
@@ -50,7 +51,18 @@ public class Worker implements AutoCloseable {
             long currentEnd = currentStart + currentSize;
             long taskStart = currentStart;
             long taskEnd = currentEnd;
-            futures.add(completion.submit(() -> HashCracker.searchRange(taskStart, taskEnd, targetHash, found, cancelled)));
+            futures.add(completion.submit(() -> {
+                String threadName = Thread.currentThread().getName();
+                long taskStartTime = System.currentTimeMillis();
+                System.out.printf("[Worker %s] Thread %s STARTED | Range [%d, %d)%n", workerId, threadName, taskStart, taskEnd);
+                try {
+                    return HashCracker.searchRange(taskStart, taskEnd, targetHash, found, cancelled);
+                }
+                finally {
+                    long duration = System.currentTimeMillis() - taskStartTime;
+                    System.out.printf("[Worker %s] Thread %s FINISHED | Duration: %d ms%n", workerId, threadName, duration);
+                }
+            }));
             currentStart = currentEnd;
         }
         try {

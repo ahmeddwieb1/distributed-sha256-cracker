@@ -21,7 +21,7 @@ public final class HashCracker {
      * @return the matching password, or {@code null} if this range has no match
      */
     public static String searchRange(long start, long end, byte[] targetHash, AtomicBoolean found, AtomicBoolean cancelled) {
-        MessageDigest digest = DIGEST.get();
+//        MessageDigest digest = DIGEST.get();
         for (long i = start; i < end; i++) {
             if (found.get() || cancelled.get() || Thread.currentThread().isInterrupted()) {
                 return null;

@@ -24,4 +24,8 @@ public final class PasswordGenerator {
         }
         return new String(password);
     }
+    public static void main(String[] args) throws Exception {
+        PasswordGenerator passwordGenerator = new PasswordGenerator();
+        System.out.println(passwordGenerator.indexToPassword(14000000, PASSWORD_LENGTH));
+    }
 }

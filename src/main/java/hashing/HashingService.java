@@ -16,6 +16,7 @@ public final class HashingService {
             throw new IllegalStateException("SHA-256 is not available", e);
         }
     });
+
     // Convert target string to raw bytes once.
     public static byte[] targetToBytes(String target) {
         if (target.length() != 64) {
@@ -24,11 +25,25 @@ public final class HashingService {
         return HexFormat.of().parseHex(target);
     }
 
-    public static boolean matches(String candidate, byte[] targetHash) {
+    public static boolean matches(String password, byte[] targetHash) {
         byte[] hash = DIGEST.get().digest(
-                candidate.getBytes(StandardCharsets.US_ASCII)
-        );
+                password.getBytes(StandardCharsets.US_ASCII));
 
         return MessageDigest.isEqual(hash, targetHash);
+    }
+
+   static byte[] encypt(String password) {
+        byte[] hash = DIGEST.get().digest(password.getBytes(StandardCharsets.US_ASCII));
+       return hash;
+   }public static String toHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
+    }
+    public static void main(String[] args) throws Exception {
+        String hexHash = toHex(encypt("imcq6"));
+        System.out.println(hexHash);
     }
 }

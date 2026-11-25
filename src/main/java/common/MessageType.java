@@ -10,5 +10,6 @@ public enum MessageType {
     HEARTBEAT,
     ABORT,
     WAIT,
+    DONE,
     ERROR
 }
