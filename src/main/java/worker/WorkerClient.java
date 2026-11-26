@@ -67,8 +67,10 @@ public class WorkerClient implements AutoCloseable {
         String host = args.length > 0 ? args[0] : "127.0.0.1";
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 5000;
         int threadCount = Runtime.getRuntime().availableProcessors();
-
-        String TARGET_HEX = "ae3c6b853e2ceac1b0a05b70a394d5076cc0045afe455a6c0b11a8e619d60d96";
+//         "ed968e840d10d2d313a870bc131a4e2c311d7ad09bdf32b3418147221f51a6e2";  // -----> aaaaa
+//         "4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f";   // >>>> z9x2a
+//         "ae3c6b853e2ceac1b0a05b70a394d5076cc0045afe455a6c0b11a8e619d60d96";// ------> imcq6
+        String TARGET_HEX = "fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145"; // >>>> 99999
 
         byte[] targetHash = HashingService.targetToBytes(TARGET_HEX);
 

@@ -12,6 +12,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public class CoordinatorServer implements AutoCloseable {
 
@@ -26,6 +28,9 @@ public class CoordinatorServer implements AutoCloseable {
     private final long leaseDuration;
 
     private volatile boolean running;
+    //  todo ScheduledExecutorService
+    private final ScheduledExecutorService leaseScheduler = Executors.newSingleThreadScheduledExecutor();
+    private static final long LEASE_CHECK_INTERVAL = 20;
 
     public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration) throws IOException {
         this.chunkManager = Objects.requireNonNull(
@@ -52,7 +57,7 @@ public class CoordinatorServer implements AutoCloseable {
 
         running = true;
         System.out.println("Coordinator listening on port "+ serverSocket.getLocalPort());
-
+        startLeaseScheduler();
         try {
             while (running) {
                 Socket clientSocket = serverSocket.accept();
@@ -107,8 +112,24 @@ public class CoordinatorServer implements AutoCloseable {
             }
         }
 
+        leaseScheduler.shutdownNow();
         activeConnections.clear();
         clientPool.shutdownNow();
         System.out.println("Coordinator stopped.");
+    }
+
+    private void startLeaseScheduler() {
+        leaseScheduler.scheduleWithFixedDelay(() -> {
+            try {
+                int requeued = chunkManager.requeueExpiredChunks();
+                if (requeued > 0) {
+                    System.out.printf("[Coordinator] Requeued %d expired chunks%n", requeued);
+                }
+            } catch (Exception e) {
+                System.err.println(
+                        "[Coordinator] Lease scheduler error: " + e.getMessage()
+                );
+            }
+        }, LEASE_CHECK_INTERVAL, LEASE_CHECK_INTERVAL, TimeUnit.MILLISECONDS);
     }
 }
