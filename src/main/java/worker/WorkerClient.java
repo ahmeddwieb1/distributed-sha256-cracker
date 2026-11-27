@@ -11,18 +11,36 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 public class WorkerClient implements AutoCloseable {
+
+    private static final int CONNECT_TIMEOUT_MS = 5_000;
+    private static final int READ_TIMEOUT_MS = 120_000;
 
     private final Socket socket;
     private final BufferedReader reader;
     private final BufferedWriter writer;
 
     public WorkerClient(String host, int port) throws IOException {
-        this.socket = new Socket(host, port);
+        Socket socket = new Socket();
+        try {
+            socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+        } catch (IOException e) {
+            try {
+                socket.close();
+            } catch (IOException closeError) {
+                e.addSuppressed(closeError);
+            }
+            throw e;
+        }
+        socket.setSoTimeout(READ_TIMEOUT_MS);
+        this.socket = socket;
 
         this.reader = new BufferedReader(
                 new InputStreamReader(
@@ -47,7 +65,7 @@ public class WorkerClient implements AutoCloseable {
         writer.flush();
     }
 
-    public Message receive() throws IOException {
+    public synchronized Message receive() throws IOException {
         String line = reader.readLine();
 
         if (line == null) {
@@ -62,15 +80,22 @@ public class WorkerClient implements AutoCloseable {
         System.out.println("Disconnected from Coordinator.");
     }
 
+    private static String localHostname() {
+        try {
+            return InetAddress.getLocalHost().getHostName();
+        } catch (UnknownHostException e) {
+            return "worker";
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         long startNs = System.nanoTime();
         String host = args.length > 0 ? args[0] : "127.0.0.1";
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 5000;
         int threadCount = 2;
-//         "ed968e840d10d2d313a870bc131a4e2c311d7ad09bdf32b3418147221f51a6e2";  // -----> aaaaa
-//         "4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f";   // >>>> z9x2a
-//         "ae3c6b853e2ceac1b0a05b70a394d5076cc0045afe455a6c0b11a8e619d60d96";// ------> imcq6
-        String TARGET_HEX = "fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145"; // >>>> 99999
+        // Must match Main.TARGET_HEX
+        // >>>> 99999
+        String TARGET_HEX = "fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145";
 
         byte[] targetHash = HashingService.targetToBytes(TARGET_HEX);
 
@@ -81,7 +106,7 @@ public class WorkerClient implements AutoCloseable {
 
             String regReqId = UUID.randomUUID().toString();
             var regPayload = factory.objectNode()
-                    .put("hostname", "worker-01")
+                    .put("hostname", localHostname())
                     .put("threadCount", threadCount)
                     .put("deviceType", "LAPTOP");
 

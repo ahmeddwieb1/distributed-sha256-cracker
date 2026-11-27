@@ -76,6 +76,12 @@ public class ClientHandler implements Runnable {
                     handleMessage(message, writer);
                 } catch (IllegalArgumentException e) {
                     System.err.printf("[%s] Invalid message: %s%n", clientAddress, e.getMessage());
+                    try {
+                        sendError(writer, "unknown", "Invalid message: " + e.getMessage());
+                    } catch (IOException sendError) {
+                        // The connection is already broken; stop reading.
+                        break;
+                    }
                 }
             }
         } catch (IOException e) {
@@ -159,56 +165,65 @@ public class ClientHandler implements Runnable {
             return;
         }
 
+        MessageType responseType;
+        ObjectNode responsePayload;
+        String assignmentLog = null;
+
+        // Build the response while holding the coordinator lock, but do not
+        // perform blocking socket I/O while holding it.
         synchronized (coordinatorState) {
             // 1. Stop workers if the target password has been found.
             if (coordinatorState.isPasswordFound()) {
-                ObjectNode responsePayload = MAPPER.createObjectNode();
+                responseType = MessageType.ABORT;
+                responsePayload = MAPPER.createObjectNode();
                 responsePayload.put("message", "Target password has been found");
+            } else {
+                // 2. Try to assign the next available chunk.
+                ChunkAssignment assignment = chunkManager.assignNextAssignment(workerId, leaseDuration);
 
-                sendMessage(writer, MessageType.ABORT, message.getRequestId(), responsePayload);
-                return;
-            }
+                if (assignment == null) {
+                    long completedChunks = chunkManager.getCompletedChunks();
+                    long finishedChunks = chunkManager.getFinishedChunks();
+                    int totalChunks = chunkManager.getTotalChunks();
 
-            // 2. Try to assign the next available chunk.
-            ChunkAssignment assignment = chunkManager.assignNextAssignment(workerId, leaseDuration);
-
-            if (assignment == null) {
-                long completedChunks = chunkManager.getCompletedChunks();
-                int totalChunks = chunkManager.getTotalChunks();
-
-                // 3. All chunks have been completed.
-                if (completedChunks == totalChunks) {
-                    ObjectNode responsePayload = MAPPER.createObjectNode();
-                    responsePayload.put("message", "All chunks completed");
+                    responsePayload = MAPPER.createObjectNode();
                     responsePayload.put("completedChunks", completedChunks);
                     responsePayload.put("totalChunks", totalChunks);
 
-                    sendMessage(writer, MessageType.DONE, message.getRequestId(), responsePayload);
-                    return;
+                    // 3. All chunks have reached a terminal state.
+                    if (finishedChunks == totalChunks) {
+                        responseType = MessageType.DONE;
+                        responsePayload.put("message", "All chunks completed");
+                    } else {
+                        // 4. No available chunks, but work is still in progress.
+                        responseType = MessageType.WAIT;
+                        responsePayload.put("message", "No chunks currently available");
+                    }
+                } else {
+                    // 5. Send chunk assignment.
+                    responseType = MessageType.CHUNK_ASSIGNMENT;
+                    responsePayload = MAPPER.createObjectNode();
+                    responsePayload.put("workerId", workerId);
+                    responsePayload.put("chunkId", assignment.getChunkId());
+                    responsePayload.put("start", assignment.getStart());
+                    responsePayload.put("end", assignment.getEnd());
+                    responsePayload.put("generation", assignment.getLease().getGeneration());
+                    responsePayload.put("expiresAt", assignment.getLease().getExpiresAt());
+
+                    assignmentLog = String.format(
+                            "[Coordinator] Assigned chunk %d to worker %s | generation=%d",
+                            assignment.getChunkId(),
+                            workerId,
+                            assignment.getLease().getGeneration()
+                    );
                 }
-
-                // 4. No available chunks, but work is still in progress.
-                ObjectNode responsePayload = MAPPER.createObjectNode();
-                responsePayload.put("message", "No chunks currently available");
-                responsePayload.put("completedChunks", completedChunks);
-                responsePayload.put("totalChunks", totalChunks);
-
-                sendMessage(writer, MessageType.WAIT, message.getRequestId(), responsePayload);
-                return;
             }
+        }
 
-            // 5. Send chunk assignment.
-            ObjectNode responsePayload = MAPPER.createObjectNode();
-            responsePayload.put("workerId", workerId);
-            responsePayload.put("chunkId", assignment.getChunkId());
-            responsePayload.put("start", assignment.getStart());
-            responsePayload.put("end", assignment.getEnd());
-            responsePayload.put("generation", assignment.getLease().getGeneration());
-            responsePayload.put("expiresAt", assignment.getLease().getExpiresAt());
+        sendMessage(writer, responseType, message.getRequestId(), responsePayload);
 
-            sendMessage(writer, MessageType.CHUNK_ASSIGNMENT, message.getRequestId(), responsePayload);
-
-            System.out.printf("[Coordinator] Assigned chunk %d to worker %s | generation=%d%n", assignment.getChunkId(), workerId, assignment.getLease().getGeneration());
+        if (assignmentLog != null) {
+            System.out.println(assignmentLog);
         }
     }
 

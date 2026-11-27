@@ -58,9 +58,10 @@ public class Chunk {
 
     public void complete(String workerId, long generation) {
         validateLease(workerId, generation);
-        if (lease.isExpired(System.currentTimeMillis())) {
-            throw new IllegalStateException("Lease expired");
-        }
+        // Expiry is handled by requeueIfExpired(). If the chunk is still
+        // assigned to this worker and generation, the result is valid even if
+        // the deadline has just passed. Once requeued or reassigned, the
+        // status/worker/generation checks above reject stale results.
         status = ChunkStatus.COMPLETED;
         lease = null;
     }

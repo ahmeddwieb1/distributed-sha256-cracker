@@ -29,7 +29,7 @@ public class ChunkManager {
         for (Chunk chunk : chunks) {
             if (chunk.getStatus() == ChunkStatus.PENDING) {
                 ChunkLease lease = chunk.assign(workerId, leaseDuration);
-                System.out.printf("[Coordinator ] Chunk %d assigned to worker %s | gereration=%d%n", chunk.getChunkId(), workerId, lease.getGeneration());
+                System.out.printf("[Coordinator] Chunk %d assigned to worker %s | generation=%d%n", chunk.getChunkId(), workerId, lease.getGeneration());
                 return new ChunkAssignment(
                         chunk.getChunkId(),
                         chunk.getStart(),
@@ -76,6 +76,14 @@ public class ChunkManager {
 
         return chunks.stream()
                 .filter(c -> c.getStatus() == ChunkStatus.COMPLETED)
+                .count();
+    }
+
+    public synchronized long getFinishedChunks() {
+
+        return chunks.stream()
+                .filter(c -> c.getStatus() == ChunkStatus.COMPLETED
+                        || c.getStatus() == ChunkStatus.CANCELLED)
                 .count();
     }
 

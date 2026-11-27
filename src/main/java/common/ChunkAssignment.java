@@ -1,7 +1,5 @@
 package common;
 
-import common.ChunkLease;
-
 public class ChunkAssignment {
 
     private final long chunkId;

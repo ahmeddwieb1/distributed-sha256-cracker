@@ -3,7 +3,6 @@ package worker;
 import hashing.HashingService;
 import hashing.PasswordGenerator;
 
-import java.security.MessageDigest;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static hashing.HashingService.DIGEST;

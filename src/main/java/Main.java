@@ -15,12 +15,12 @@ public class Main {
 //         "ae3c6b853e2ceac1b0a05b70a394d5076cc0045afe455a6c0b11a8e619d60d96";// ------> imcq6
     private static final String TARGET_HEX = "fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145"; // >>>> 99999
 
-    // Lease duration: 30 seconds
-    private static final long LEASE_DURATION = 30_000L;
+    // Lease duration: 10 seconds
+    private static final long LEASE_DURATION = 10_000L;
 
-    // Aim for around 1000 chunks to allow work distribution
-    // across multiple workers.
-    private static final long TARGET_CHUNK_COUNT = 3_0L;
+    // Target number of chunks. Chunk size is rounded up so the coordinator
+    // creates exactly this many chunks.
+    private static final long TARGET_CHUNK_COUNT = 30L;
 
     public static void main(String[] args) {
 
@@ -30,7 +30,7 @@ public class Main {
             throw new IllegalStateException("Total combinations must be greater than zero.");
         }
 
-        long chunkSize = Math.max(1L, totalCombinations / TARGET_CHUNK_COUNT);
+        long chunkSize = Math.max(1L, Math.ceilDiv(totalCombinations, TARGET_CHUNK_COUNT));
         ChunkManager chunkManager = new ChunkManager(totalCombinations, chunkSize);
         WorkerRegistry workerRegistry = new WorkerRegistry();
         CoordinatorState coordinatorState = new CoordinatorState();
