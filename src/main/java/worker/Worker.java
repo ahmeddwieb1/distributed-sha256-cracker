@@ -97,7 +97,22 @@ public class Worker implements AutoCloseable {
     //Worker Shutdown
     @Override
     public void close() {
-        executor.shutdownNow();
+        cancelCurrentChunk();
+        executor.shutdown();
+
+        try {
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                System.out.println("[Worker] Forcing shutdown of local threads.");
+                executor.shutdownNow();
+
+                if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                    System.err.println("[Worker] Some threads did not terminate.");
+                }
+            }
+        } catch (InterruptedException e) {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     public String getWorkerId() {

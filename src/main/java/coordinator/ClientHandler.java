@@ -1,12 +1,12 @@
-
 package coordinator;
 
-import common.ChunkAssignment;
-import common.Message;
-import common.MessageType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import common.ChunkAssignment;
+import common.Message;
+import common.MessageType;
+import hashing.HashingService;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -29,6 +29,7 @@ public class ClientHandler implements Runnable {
     private final long leaseDuration;
 
     private String workerId;
+    private final byte[] targetHash;
 
     public ClientHandler(
             Socket socket,
@@ -36,7 +37,8 @@ public class ClientHandler implements Runnable {
             ChunkManager chunkManager,
             WorkerRegistry workerRegistry,
             CoordinatorState coordinatorState,
-            long leaseDuration
+            long leaseDuration,
+            byte[] targetHash
     ) {
         this.socket = socket;
         this.activeConnections = activeConnections;
@@ -44,6 +46,7 @@ public class ClientHandler implements Runnable {
         this.workerRegistry = workerRegistry;
         this.coordinatorState = coordinatorState;
         this.leaseDuration = leaseDuration;
+        this.targetHash = targetHash.clone();
     }
 
     @Override
@@ -99,16 +102,11 @@ public class ClientHandler implements Runnable {
                 handleChunkResult(message, writer);
                 break;
             default:
-                sendError(
-                        writer,
-                        message.getRequestId(),
-                        "Unsupported message type: " + message.getType()
-                );
+                sendError(writer, message.getRequestId(), "Unsupported message type: " + message.getType());
         }
     }
 
     private void handleRegister(Message message, BufferedWriter writer) throws IOException {
-
         if (workerId != null) {
             sendError(writer, message.getRequestId(), "Worker is already registered");
             return;
@@ -119,7 +117,6 @@ public class ClientHandler implements Runnable {
         if (payload == null
                 || !payload.hasNonNull("hostname")
                 || !payload.hasNonNull("threadCount")) {
-
             sendError(writer, message.getRequestId(), "REGISTER requires hostname and threadCount");
             return;
         }
@@ -128,12 +125,7 @@ public class ClientHandler implements Runnable {
 
         if (!threadCountNode.isIntegralNumber()
                 || !threadCountNode.canConvertToInt()) {
-
-            sendError(
-                    writer,
-                    message.getRequestId(),
-                    "threadCount must be an integer"
-            );
+            sendError(writer, message.getRequestId(), "threadCount must be an integer");
             return;
         }
 
@@ -145,7 +137,6 @@ public class ClientHandler implements Runnable {
                 : "UNKNOWN";
 
         try {
-
             WorkerInfo worker = workerRegistry.register(hostname, deviceType, threadCount, socket.getRemoteSocketAddress().toString());
 
             workerId = worker.getWorkerId();
@@ -167,80 +158,66 @@ public class ClientHandler implements Runnable {
             sendError(writer, message.getRequestId(), "Worker must register before requesting chunks");
             return;
         }
-        // 1. Stop workers if the target password has been found.
-        if (coordinatorState.isPasswordFound()) {
 
-            ObjectNode responsePayload = MAPPER.createObjectNode();
-            responsePayload.put("message", "Target password has been found");
-
-            sendMessage(writer, MessageType.ABORT, message.getRequestId(), responsePayload);
-            return;
-        }
-
-        // 2. Try to assign the next available chunk.
-        ChunkAssignment assignment = chunkManager.assignNextAssignment(workerId, leaseDuration);
-
-        if (assignment == null) {
-            long completedChunks = chunkManager.getCompletedChunks();
-            int totalChunks = chunkManager.getTotalChunks();
-
-            // 3. All chunks have been completed.
-            if (completedChunks == totalChunks) {
-
+        synchronized (coordinatorState) {
+            // 1. Stop workers if the target password has been found.
+            if (coordinatorState.isPasswordFound()) {
                 ObjectNode responsePayload = MAPPER.createObjectNode();
-                responsePayload.put("message", "All chunks completed");
-                responsePayload.put("completedChunks", completedChunks);
-                responsePayload.put("totalChunks", totalChunks);
+                responsePayload.put("message", "Target password has been found");
 
-                sendMessage(writer, MessageType.DONE, message.getRequestId(), responsePayload);
+                sendMessage(writer, MessageType.ABORT, message.getRequestId(), responsePayload);
                 return;
             }
 
-            // 4. No available chunks, but work is still in progress.
+            // 2. Try to assign the next available chunk.
+            ChunkAssignment assignment = chunkManager.assignNextAssignment(workerId, leaseDuration);
+
+            if (assignment == null) {
+                long completedChunks = chunkManager.getCompletedChunks();
+                int totalChunks = chunkManager.getTotalChunks();
+
+                // 3. All chunks have been completed.
+                if (completedChunks == totalChunks) {
+                    ObjectNode responsePayload = MAPPER.createObjectNode();
+                    responsePayload.put("message", "All chunks completed");
+                    responsePayload.put("completedChunks", completedChunks);
+                    responsePayload.put("totalChunks", totalChunks);
+
+                    sendMessage(writer, MessageType.DONE, message.getRequestId(), responsePayload);
+                    return;
+                }
+
+                // 4. No available chunks, but work is still in progress.
+                ObjectNode responsePayload = MAPPER.createObjectNode();
+                responsePayload.put("message", "No chunks currently available");
+                responsePayload.put("completedChunks", completedChunks);
+                responsePayload.put("totalChunks", totalChunks);
+
+                sendMessage(writer, MessageType.WAIT, message.getRequestId(), responsePayload);
+                return;
+            }
+
+            // 5. Send chunk assignment.
             ObjectNode responsePayload = MAPPER.createObjectNode();
-            responsePayload.put("message", "No chunks currently available");
-            responsePayload.put("completedChunks", completedChunks);
-            responsePayload.put("totalChunks", totalChunks);
+            responsePayload.put("workerId", workerId);
+            responsePayload.put("chunkId", assignment.getChunkId());
+            responsePayload.put("start", assignment.getStart());
+            responsePayload.put("end", assignment.getEnd());
+            responsePayload.put("generation", assignment.getLease().getGeneration());
+            responsePayload.put("expiresAt", assignment.getLease().getExpiresAt());
 
-            sendMessage(writer, MessageType.WAIT, message.getRequestId(), responsePayload);
-            return;
+            sendMessage(writer, MessageType.CHUNK_ASSIGNMENT, message.getRequestId(), responsePayload);
+
+            System.out.printf("[Coordinator] Assigned chunk %d to worker %s | generation=%d%n", assignment.getChunkId(), workerId, assignment.getLease().getGeneration());
         }
-
-        // 5. Send chunk assignment.
-        ObjectNode responsePayload = MAPPER.createObjectNode();
-
-        responsePayload.put("workerId", workerId);
-        responsePayload.put("chunkId", assignment.getChunkId());
-        responsePayload.put("start", assignment.getStart());
-        responsePayload.put("end", assignment.getEnd());
-        responsePayload.put("generation", assignment.getLease().getGeneration());
-        responsePayload.put("expiresAt", assignment.getLease().getExpiresAt());
-
-        sendMessage(
-                writer,
-                MessageType.CHUNK_ASSIGNMENT,
-                message.getRequestId(),
-                responsePayload
-        );
-
-        System.out.printf(
-                "[Coordinator] Assigned chunk %d to worker %s%n",
-                assignment.getChunkId(),
-                workerId
-        );
     }
 
     private void handleChunkResult(
             Message message,
             BufferedWriter writer
     ) throws IOException {
-
         if (workerId == null) {
-            sendError(
-                    writer,
-                    message.getRequestId(),
-                    "Worker must register before submitting results"
-            );
+            sendError(writer, message.getRequestId(), "Worker must register before submitting results");
             return;
         }
 
@@ -252,20 +229,12 @@ public class ClientHandler implements Runnable {
                 || !payload.hasNonNull("generation")
                 || !payload.hasNonNull("found")) {
 
-            sendError(
-                    writer,
-                    message.getRequestId(),
-                    "CHUNK_RESULT requires workerId, chunkId, generation and found"
-            );
+            sendError(writer, message.getRequestId(), "CHUNK_RESULT requires workerId, chunkId, generation and found");
             return;
         }
 
         if (!workerId.equals(payload.get("workerId").asText())) {
-            sendError(
-                    writer,
-                    message.getRequestId(),
-                    "Worker ID does not match this connection"
-            );
+            sendError(writer, message.getRequestId(), "Worker ID does not match this connection");
             return;
         }
 
@@ -279,11 +248,7 @@ public class ClientHandler implements Runnable {
                 || !generationNode.canConvertToLong()
                 || !foundNode.isBoolean()) {
 
-            sendError(
-                    writer,
-                    message.getRequestId(),
-                    "Invalid CHUNK_RESULT field types"
-            );
+            sendError(writer, message.getRequestId(), "Invalid CHUNK_RESULT field types");
             return;
         }
 
@@ -294,39 +259,34 @@ public class ClientHandler implements Runnable {
         String password = null;
 
         if (found) {
-
             if (!payload.hasNonNull("password")
                     || !payload.get("password").isTextual()
                     || payload.get("password").asText().isBlank()) {
 
-                sendError(
-                        writer,
-                        message.getRequestId(),
-                        "Password is required when found is true"
-                );
+                sendError(writer, message.getRequestId(), "Password is required when found is true");
                 return;
             }
 
             password = payload.get("password").asText();
         }
 
+        if (found && !HashingService.matches(password, targetHash)) {
+            sendError(writer, message.getRequestId(), "Reported password does not match target SHA-256 hash");
+            return;
+        }
+
+        boolean passwordRecorded = false;
+
         try {
+            synchronized (coordinatorState) {
+                chunkManager.completeChunk(chunkId, workerId, generation);
 
-            // Validate ownership, generation and lease expiration.
-            // Only then mark the chunk as completed.
-            chunkManager.completeChunk(
-                    chunkId,
-                    workerId,
-                    generation
-            );
-
-            boolean passwordRecorded = false;
-
-            if (found) {
-                passwordRecorded =
-                        coordinatorState.reportPassword(password);
+                if (found) {
+                    passwordRecorded = coordinatorState.reportPassword(password);
+                }
             }
 
+            // Send RESULT_ACK after the atomic state update.
             ObjectNode responsePayload = MAPPER.createObjectNode();
 
             responsePayload.put("accepted", true);
@@ -342,31 +302,23 @@ public class ClientHandler implements Runnable {
                     responsePayload
             );
 
-            System.out.printf(
-                    "[Coordinator] Completed chunk %d from worker %s | found=%s%n",
-                    chunkId,
-                    workerId,
-                    found
-            );
-
-            if (passwordRecorded) {
-                System.out.println(
-                        "[Coordinator] Target password found: " + password
-                );
-            }
-
         } catch (IllegalArgumentException | IllegalStateException e) {
-
             sendError(
                     writer,
                     message.getRequestId(),
                     "Chunk result rejected: " + e.getMessage()
             );
+            return;
+        }
+
+        System.out.printf("[Coordinator] Completed chunk %d from worker %s | found=%s%n", chunkId, workerId, found);
+
+        if (passwordRecorded) {
+            System.out.println("[Coordinator] Target password found: " + password);
         }
     }
 
     private void sendError(BufferedWriter writer, String requestId, String errorMessage) throws IOException {
-
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("message", errorMessage);
 

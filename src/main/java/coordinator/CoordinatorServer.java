@@ -26,22 +26,27 @@ public class CoordinatorServer implements AutoCloseable {
     private final ChunkManager chunkManager;
     private final WorkerRegistry workerRegistry;
     private final long leaseDuration;
+    private final byte[] targetHash;
 
     private volatile boolean running;
     //  todo ScheduledExecutorService
     private final ScheduledExecutorService leaseScheduler = Executors.newSingleThreadScheduledExecutor();
     private static final long LEASE_CHECK_INTERVAL = 20;
 
-    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration) throws IOException {
-        this.chunkManager = Objects.requireNonNull(
-                chunkManager, "ChunkManager is required"
-        );
+    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration, byte[] targetHash) throws IOException {
+        this.chunkManager = Objects.requireNonNull(chunkManager, "ChunkManager is required");
         this.workerRegistry = Objects.requireNonNull(workerRegistry, "WorkerRegistry is required");
         this.coordinatorState = Objects.requireNonNull(coordinatorState, "coordinatorState is required");
         if (leaseDuration <= 0) {
             throw new IllegalArgumentException("Lease duration must be positive");
         }
         this.leaseDuration = leaseDuration;
+
+        if (targetHash == null || targetHash.length != 32) {
+            throw new IllegalArgumentException("Invalid SHA-256 target hash");
+        }
+        this.targetHash = targetHash.clone();
+
         this.serverSocket = new ServerSocket(port);
         this.clientPool = Executors.newCachedThreadPool();
     }
@@ -72,7 +77,8 @@ public class CoordinatorServer implements AutoCloseable {
                                     chunkManager,
                                     workerRegistry,
                                     coordinatorState,
-                                    leaseDuration
+                                    leaseDuration,
+                                    targetHash
                             )
                     );
                 } catch (RejectedExecutionException e) {
@@ -99,23 +105,53 @@ public class CoordinatorServer implements AutoCloseable {
         }
 
         running = false;
+
+        // 1. Stop accepting new connections.
         try {
-            serverSocket.close();
+            if (serverSocket != null && !serverSocket.isClosed()) {
+                serverSocket.close();
+            }
         } catch (IOException e) {
-            System.err.println("Error closing server: " + e.getMessage());
+            System.err.println("[Coordinator] Error closing server socket: " + e.getMessage());
         }
 
+        // 2. Close active client sockets to unblock their handlers.
         for (Socket socket : activeConnections) {
             try {
                 socket.close();
-            } catch (IOException ignored) {
+            } catch (IOException e) {
+                System.err.println("[Coordinator] Error closing client socket: " + e.getMessage());
             }
         }
 
-        leaseScheduler.shutdownNow();
+        // 3. Stop the lease scheduler.
+        leaseScheduler.shutdown();
+
+        // 4. Let client handlers finish gracefully.
+        clientPool.shutdown();
+
+        awaitTermination(leaseScheduler, "Lease scheduler");
+        awaitTermination(clientPool, "Client pool");
+
         activeConnections.clear();
-        clientPool.shutdownNow();
-        System.out.println("Coordinator stopped.");
+
+        System.out.println("[Coordinator] Shutdown complete.");
+    }
+
+    private void awaitTermination(ExecutorService executor, String name) {
+        try {
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                System.out.println("[Coordinator] Forcing shutdown of " + name);
+                executor.shutdownNow();
+
+                if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                    System.err.println("[Coordinator] " + name + " did not terminate.");
+                }
+            }
+        } catch (InterruptedException e) {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void startLeaseScheduler() {

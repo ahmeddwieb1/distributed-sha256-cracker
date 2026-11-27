@@ -66,7 +66,7 @@ public class WorkerClient implements AutoCloseable {
         long startNs = System.nanoTime();
         String host = args.length > 0 ? args[0] : "127.0.0.1";
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 5000;
-        int threadCount = Runtime.getRuntime().availableProcessors();
+        int threadCount = 2;
 //         "ed968e840d10d2d313a870bc131a4e2c311d7ad09bdf32b3418147221f51a6e2";  // -----> aaaaa
 //         "4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f";   // >>>> z9x2a
 //         "ae3c6b853e2ceac1b0a05b70a394d5076cc0045afe455a6c0b11a8e619d60d96";// ------> imcq6
@@ -145,7 +145,7 @@ public class WorkerClient implements AutoCloseable {
                             long end = p.path("end").asLong();
                             long generation = p.path("generation").asLong();
 
-                            System.out.printf("Assigned chunk %d | range [%d, %d)%n", chunkId, start, end);
+                            System.out.printf("Assigned chunk %d | range [%d, %d) | generation=%d%n", chunkId, start, end, generation);
 
                             Chunk chunk = new Chunk(chunkId, start, end);
 
