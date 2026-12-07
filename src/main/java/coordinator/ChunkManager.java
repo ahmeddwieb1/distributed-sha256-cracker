@@ -7,11 +7,13 @@ import common.ChunkStatus;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class ChunkManager {
 
     private final List<Chunk> chunks = new ArrayList<>();
 
+    private final AtomicLong completedCandidates = new AtomicLong();
     private long nextChunkId = 0;
     // determine the end by cal start + chunksize and create chunks and put in arraylist
     public ChunkManager(long totalCombinations, long chunkSize) {
@@ -47,6 +49,30 @@ public class ChunkManager {
             throw new IllegalArgumentException("Chunk not found");
         }
         chunk.complete(workerId, generation);
+        completedCandidates.addAndGet(chunk.getEnd() - chunk.getStart());
+    }
+
+    /** Freezes the queue: every chunk that is not yet COMPLETED becomes CANCELLED. */
+    public synchronized int cancelAll() {
+        int cancelled = 0;
+        for (Chunk chunk : chunks) {
+            if (chunk.getStatus() != ChunkStatus.COMPLETED) {
+                chunk.cancel();
+                cancelled++;
+            }
+        }
+        return cancelled;
+    }
+
+    /** Sum of the index ranges of all COMPLETED chunks (unique work searched). */
+    public synchronized long getCompletedCandidates() {
+        return completedCandidates.get();
+    }
+
+    /** Number of candidates covered by a chunk, or -1 if it does not exist. */
+    public synchronized long getChunkCandidates(long chunkId) {
+        Chunk chunk = findChunkByChunkId(chunkId);
+        return chunk == null ? -1 : chunk.getEnd() - chunk.getStart();
     }
 
     public synchronized int requeueExpiredChunks() {

@@ -22,18 +22,19 @@ public class CoordinatorServer implements AutoCloseable {
     private final Set<Socket> activeConnections = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final CoordinatorState coordinatorState;
-    //  todo what is the volatile
     private final ChunkManager chunkManager;
     private final WorkerRegistry workerRegistry;
     private final long leaseDuration;
     private final byte[] targetHash;
+    private final RunStats runStats;
+    private final long startWallTimeNs;
+    private final long totalCandidates;
 
     private volatile boolean running;
-    //  todo ScheduledExecutorService
     private final ScheduledExecutorService leaseScheduler = Executors.newSingleThreadScheduledExecutor();
     private static final long LEASE_CHECK_INTERVAL = 20;
 
-    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration, byte[] targetHash) throws IOException {
+    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration, byte[] targetHash, long totalCandidates) throws IOException {
         this.chunkManager = Objects.requireNonNull(chunkManager, "ChunkManager is required");
         this.workerRegistry = Objects.requireNonNull(workerRegistry, "WorkerRegistry is required");
         this.coordinatorState = Objects.requireNonNull(coordinatorState, "coordinatorState is required");
@@ -46,6 +47,12 @@ public class CoordinatorServer implements AutoCloseable {
             throw new IllegalArgumentException("Invalid SHA-256 target hash");
         }
         this.targetHash = targetHash.clone();
+        if (totalCandidates <= 0) {
+            throw new IllegalArgumentException("Total candidates must be positive");
+        }
+        this.totalCandidates = totalCandidates;
+        this.runStats = new RunStats();
+        this.startWallTimeNs = System.nanoTime();
 
         this.serverSocket = new ServerSocket(port);
         this.clientPool = Executors.newCachedThreadPool();
@@ -78,7 +85,11 @@ public class CoordinatorServer implements AutoCloseable {
                                     workerRegistry,
                                     coordinatorState,
                                     leaseDuration,
-                                    targetHash
+                                    targetHash,
+                                    this,
+                                    runStats,
+                                    startWallTimeNs,
+                                    totalCandidates
                             )
                     );
                 } catch (RejectedExecutionException e) {

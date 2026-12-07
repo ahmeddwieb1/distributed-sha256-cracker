@@ -2,6 +2,7 @@
 import coordinator.ChunkManager;
 import coordinator.CoordinatorServer;
 import coordinator.CoordinatorState;
+import coordinator.RunOutcome;
 import coordinator.WorkerRegistry;
 import hashing.PasswordGenerator;
 import hashing.HashingService;
@@ -43,7 +44,8 @@ public class Main {
                     workerRegistry,
                     coordinatorState,
                     LEASE_DURATION,
-                    targetHash
+                    targetHash,
+                    totalCombinations
             );
 
             Runtime.getRuntime().addShutdownHook(new Thread(server::close));
@@ -52,8 +54,12 @@ public class Main {
             System.out.println("Chunk size: " + chunkSize);
             System.out.println("Total chunks: " + chunkManager.getTotalChunks());
             server.start();
-            if (coordinatorState.isPasswordFound()) {
-                System.out.println("Final password: " + coordinatorState.getFoundPassword());
+
+            RunOutcome outcome = coordinatorState.getOutcome();
+            if (outcome != null && outcome.found()) {
+                System.out.println("Final password: " + outcome.password());
+            } else if (outcome != null) {
+                System.out.println("Final result: NOT FOUND");
             }
         } catch (Exception e) {
             System.err.println("Coordinator failed: " + e.getMessage());

@@ -27,6 +27,10 @@ public class ClientHandler implements Runnable {
     private final WorkerRegistry workerRegistry;
     private final CoordinatorState coordinatorState;
     private final long leaseDuration;
+    private final CoordinatorServer server;
+    private final RunStats runStats;
+    private final long startWallTimeNs;
+    private final long totalCandidates;
 
     private String workerId;
     private final byte[] targetHash;
@@ -38,7 +42,11 @@ public class ClientHandler implements Runnable {
             WorkerRegistry workerRegistry,
             CoordinatorState coordinatorState,
             long leaseDuration,
-            byte[] targetHash
+            byte[] targetHash,
+            CoordinatorServer server,
+            RunStats runStats,
+            long startWallTimeNs,
+            long totalCandidates
     ) {
         this.socket = socket;
         this.activeConnections = activeConnections;
@@ -47,6 +55,10 @@ public class ClientHandler implements Runnable {
         this.coordinatorState = coordinatorState;
         this.leaseDuration = leaseDuration;
         this.targetHash = targetHash.clone();
+        this.server = server;
+        this.runStats = runStats;
+        this.startWallTimeNs = startWallTimeNs;
+        this.totalCandidates = totalCandidates;
     }
 
     @Override
@@ -168,6 +180,7 @@ public class ClientHandler implements Runnable {
         MessageType responseType;
         ObjectNode responsePayload;
         String assignmentLog = null;
+        boolean runDone = false;
 
         // Build the response while holding the coordinator lock, but do not
         // perform blocking socket I/O while holding it.
@@ -194,6 +207,9 @@ public class ClientHandler implements Runnable {
                     if (finishedChunks == totalChunks) {
                         responseType = MessageType.DONE;
                         responsePayload.put("message", "All chunks completed");
+                        // The keyspace is exhausted; finish the run NOT_FOUND
+                        // exactly once (after the lock, below).
+                        runDone = true;
                     } else {
                         // 4. No available chunks, but work is still in progress.
                         responseType = MessageType.WAIT;
@@ -220,6 +236,12 @@ public class ClientHandler implements Runnable {
             }
         }
 
+        if (runDone) {
+            // Outside the lock: cancel remaining chunks, print the final
+            // summary, and shut the coordinator down asynchronously.
+            finishRunIfFirst(RunOutcome.NOT_FOUND);
+        }
+
         sendMessage(writer, responseType, message.getRequestId(), responsePayload);
 
         if (assignmentLog != null) {
@@ -233,6 +255,19 @@ public class ClientHandler implements Runnable {
     ) throws IOException {
         if (workerId == null) {
             sendError(writer, message.getRequestId(), "Worker must register before submitting results");
+            return;
+        }
+
+        // After the run has ended, treat late results as a no-op: acknowledge
+        // with accepted=false and ignore them.
+        if (coordinatorState.getOutcome() != null) {
+            ObjectNode responsePayload = MAPPER.createObjectNode();
+            responsePayload.put("accepted", false);
+            responsePayload.put("workerId", workerId);
+            responsePayload.put("found", false);
+            responsePayload.put("passwordRecorded", false);
+            responsePayload.put("message", "Run already finished; result ignored");
+            sendMessage(writer, MessageType.RESULT_ACK, message.getRequestId(), responsePayload);
             return;
         }
 
@@ -301,6 +336,12 @@ public class ClientHandler implements Runnable {
                 }
             }
 
+            // Count the (unique) candidates of an accepted chunk once.
+            long candidates = chunkManager.getChunkCandidates(chunkId);
+            if (candidates > 0) {
+                runStats.recordResult(workerId, candidates);
+            }
+
             // Send RESULT_ACK after the atomic state update.
             ObjectNode responsePayload = MAPPER.createObjectNode();
 
@@ -330,7 +371,61 @@ public class ClientHandler implements Runnable {
 
         if (passwordRecorded) {
             System.out.println("[Coordinator] Target password found: " + password);
+            // The target was found. End the run exactly once after the lock.
+            finishRunIfFirst(RunOutcome.found(password));
         }
+    }
+
+    /**
+     * Completes the run exactly once. The outcome flag in
+     * {@link CoordinatorState} makes concurrent triggers (found vs. exhausted)
+     * collide safely: only the winner runs {@link #finishRun}.
+     */
+    private void finishRunIfFirst(RunOutcome outcome) {
+        if (!coordinatorState.setOutcome(outcome)) {
+            return;
+        }
+        finishRun(outcome);
+    }
+
+    private void finishRun(RunOutcome outcome) {
+        // Freeze the chunk queue so nothing new is assigned or requeued.
+        int cancelled = chunkManager.cancelAll();
+
+        System.out.println();
+        System.out.println("=========================================");
+        if (outcome.found()) {
+            System.out.printf("[Coordinator] RUN SUMMARY: FOUND %s%n", outcome.password());
+        } else {
+            System.out.println("[Coordinator] RUN SUMMARY: NOT FOUND");
+        }
+        long searched = chunkManager.getCompletedCandidates();
+        System.out.printf("[Coordinator] Candidates searched: %d / %d%n", searched, totalCandidates);
+        System.out.printf("[Coordinator] Chunks: %d/%d completed, %d cancelled%n",
+                chunkManager.getCompletedChunks(), chunkManager.getTotalChunks(), cancelled);
+
+        double seconds = Math.max(0.001, (System.nanoTime() - startWallTimeNs) / 1_000_000_000.0);
+        System.out.printf("[Coordinator] Wall time: %.1f s%n", seconds);
+        System.out.printf("[Coordinator] Aggregate throughput: %.0f hashes/s%n", searched / seconds);
+        for (var entry : runStats.snapshot().entrySet()) {
+            String name = workerRegistry.getWorker(entry.getKey()) != null
+                    ? workerRegistry.getWorker(entry.getKey()).getHostname()
+                    : entry.getKey();
+            System.out.printf("[Coordinator]   %s: %d candidates | %d chunk(s)%n",
+                    name, entry.getValue().candidates(), entry.getValue().chunks());
+        }
+        System.out.println("=========================================");
+
+        // Shut down the coordinator on a separate one-shot thread so this
+        // thread (a client-pool handler) never blocks awaiting client-pool
+        // termination itself.
+        new Thread(() -> {
+            try {
+                server.close();
+            } catch (Exception e) {
+                System.err.println("[Coordinator] Error closing server: " + e.getMessage());
+            }
+        }, "coordinator-shutdown").start();
     }
 
     private void sendError(BufferedWriter writer, String requestId, String errorMessage) throws IOException {

@@ -160,9 +160,11 @@ public class WorkerClient implements AutoCloseable {
                             continue;
                         case DONE:
                             System.out.println("All chunks completed.");
+                            System.out.println("Run finished: NOT FOUND");
                             break;
                         case ABORT:
                             System.out.println("Received ABORT: " + response.getPayload());
+                            System.out.println("Run finished: target found on another device");
                             break;
                         case ERROR:
                             throw new IllegalStateException("Coordinator error: " + response.getPayload());
