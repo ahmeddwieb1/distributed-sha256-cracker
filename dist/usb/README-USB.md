@@ -23,6 +23,13 @@ chmod +x run-worker.sh
 ./run-worker.sh 192.168.1.17 5000
 ```
 
+Optional third argument sets the number of hashing threads (default: all
+available cores):
+
+```bash
+./run-worker.sh 192.168.1.17 5000 8
+```
+
 The first run extracts the JDK (about a minute), then connects, registers, and
 starts pulling chunks. You should see:
 
@@ -30,7 +37,7 @@ starts pulling chunks. You should see:
 Starting worker -> 192.168.1.17:5000
 Connected to Coordinator: 192.168.1.17:5000
 Registered worker: <uuid>
-Worker <uuid> initialized with 2 threads
+Worker <uuid> initialized with <N> threads
 Assigned chunk 0 | range [0, 2015540) | generation=1
 ...
 Password found: 99999

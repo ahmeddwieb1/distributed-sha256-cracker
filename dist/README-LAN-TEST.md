@@ -93,7 +93,7 @@ Coordinator (A):
 ```text
 New connection: /192.168.1.<B>:<port>
 [...] Received: REGISTER | Request ID: ...
-[Coordinator] Registered worker: <uuid> (<laptop-B-hostname>), threads: 2
+[Coordinator] Registered worker: <uuid> (<laptop-B-hostname>), threads: <N>
 [...] Received: REQUEST_CHUNK | Request ID: ...
 [Coordinator] Assigned chunk 0 to worker <uuid> | generation=1
 [...] Received: CHUNK_RESULT | Request ID: ...
@@ -108,7 +108,7 @@ Worker (B):
 ```text
 Connected to Coordinator: 192.168.1.17:5000
 Registered worker: <uuid>
-Worker <uuid> initialized with 2 threads
+Worker <uuid> initialized with <N> threads
 Assigned chunk 0 | range [0, 2015540) | generation=1
 Chunk 0 processed in ... ms | found=false
 Chunk 0 accepted. Total processed: 1

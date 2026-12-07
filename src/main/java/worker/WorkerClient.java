@@ -92,7 +92,13 @@ public class WorkerClient implements AutoCloseable {
         long startNs = System.nanoTime();
         String host = args.length > 0 ? args[0] : "127.0.0.1";
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 5000;
-        int threadCount = 2;
+        int threadCount = args.length > 2
+                ? Integer.parseInt(args[2])
+                : Runtime.getRuntime().availableProcessors();
+        if (threadCount <= 0) {
+            throw new IllegalArgumentException("Thread count must be positive");
+        }
+        System.out.printf("Using %d hashing thread(s)%n", threadCount);
         // Must match Main.TARGET_HEX
         // >>>> 99999
         String TARGET_HEX = "fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145";

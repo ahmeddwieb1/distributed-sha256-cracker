@@ -186,9 +186,10 @@ java -cp dist/ds-cracker.jar worker.WorkerClient 127.0.0.1 5000
 Expected worker flow:
 
 ```text
+Using <N> hashing thread(s)
 Connected to Coordinator: 127.0.0.1:5000
 Registered worker: <uuid>
-Worker <uuid> initialized with 2 threads
+Worker <uuid> initialized with <N> threads
 Assigned chunk 0 | range [0, 2015540) | generation=1
 Chunk 0 processed in ... ms | found=false
 Chunk 0 accepted. Total processed: 1
@@ -201,7 +202,7 @@ Expected coordinator flow:
 ```text
 New connection: /127.0.0.1:<port>
 [...] Received: REGISTER | Request ID: ...
-[Coordinator] Registered worker: <uuid> (<local-hostname>), threads: 2
+[Coordinator] Registered worker: <uuid> (<local-hostname>), threads: <N>
 [...] Received: REQUEST_CHUNK | Request ID: ...
 [Coordinator] Assigned chunk 0 to worker <uuid> | generation=1
 [...] Received: CHUNK_RESULT | Request ID: ...
@@ -250,7 +251,7 @@ Most settings are compile-time constants.
 | `TARGET_HEX` | `common/Config.java` | `fd5f...6145` (`99999`) | Single shared constant used by coordinator and worker |
 | `LEASE_DURATION` | `Main.java` | `10_000` ms | Lease before a chunk is requeued if the worker is unresponsive |
 | `TARGET_CHUNK_COUNT` | `Main.java` | `30` | Chunk size is rounded up (ceiling), producing exactly 30 chunks |
-| `threadCount` | `WorkerClient.java` | `2` | Worker hashing threads |
+| `threadCount` | `WorkerClient` 3rd argument | all cores (`availableProcessors()`) | Hashing threads, e.g. `worker.WorkerClient <ip> <port> 4` |
 | `host`, `port` | `WorkerClient` arguments | `127.0.0.1`, `5000` | Pass coordinator IP/port |
 | `LEASE_CHECK_INTERVAL_MS` | `CoordinatorServer.java` | `20` ms | Lease scheduler period |
 | `CONNECT_TIMEOUT_MS` | `worker/WorkerClient.java` | `5_000` ms | TCP connect timeout for the worker |
