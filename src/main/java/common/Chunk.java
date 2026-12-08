@@ -1,12 +1,25 @@
 package common;
+
+/**
+ * A slice of the keyspace: candidate index range {@code [start, end)}.
+ *
+ * A chunk moves through {@link ChunkStatus} values as it is assigned,
+ * searched, requeued on faults, or cancelled at run completion. All
+ * state changes are made under the {@code ChunkManager} lock.
+ */
 public class Chunk {
 
     private final long chunkId;
+    /** First candidate index (inclusive). */
     private final long start;
+    /** Last candidate index (exclusive). */
     private final long end;
 
+    /** Current lifecycle state (see {@link ChunkStatus}). */
     private ChunkStatus status;
+    /** Assignment counter; bumped on every assign() to fence stale results. */
     private long generation;
+    /** Active lease, or null when not ASSIGNED. */
     private ChunkLease lease;
 
     public Chunk(long chunkId, long start, long end) {
@@ -44,7 +57,10 @@ public class Chunk {
     public ChunkLease getLease() {
         return lease;
     }
-    //    assign chunk to main.java.worker
+    /**
+     * Assigns this chunk to a worker (PENDING -> ASSIGNED) and creates its
+     * lease. Bumps the generation fence.
+     */
     public ChunkLease assign(String workerId, long leaseDuration) {
         if (status != ChunkStatus.PENDING) {
             throw new IllegalStateException("Chunk is not available");

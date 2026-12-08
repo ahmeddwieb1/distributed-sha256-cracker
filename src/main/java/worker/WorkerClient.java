@@ -18,15 +18,34 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
+/**
+ * Thin TCP/JSON-line transport used by the worker to talk to the
+ * coordinator. One message per line, serialized with
+ * {@link Message#toJson()}.
+ *
+ * send()/receive() are synchronized: the worker speaks strictly
+ * request-then-response, so both directions share the one socket and
+ * must never interleave.
+ */
 public class WorkerClient implements AutoCloseable {
 
+    /** Give up on the initial TCP connection after 5 s. */
     private static final int CONNECT_TIMEOUT_MS = 5_000;
+    /** Max time to wait for a single coordinator reply before giving up. */
     private static final int READ_TIMEOUT_MS = 120_000;
 
     private final Socket socket;
+    /** Line reader over the socket; null on EOF (connection closed). */
     private final BufferedReader reader;
+    /** Line writer over the socket. */
     private final BufferedWriter writer;
 
+    /**
+     * Connects to the coordinator and prepares the buffered I/O pair.
+     * Closes the socket on failure so no resource leaks.
+     *
+     * @throws IOException if the host is unreachable or the port refuses
+     */
     public WorkerClient(String host, int port) throws IOException {
         Socket socket = new Socket();
         try {
@@ -57,6 +76,7 @@ public class WorkerClient implements AutoCloseable {
         System.out.println("Connected to Coordinator: " + host + ":" + port);
     }
 
+    /** Writes one protocol message as a JSON line and flushes. */
     public synchronized void send(Message message) throws IOException {
         String json = message.toJson();
 
@@ -65,6 +85,11 @@ public class WorkerClient implements AutoCloseable {
         writer.flush();
     }
 
+    /**
+     * Blocks until the next protocol message arrives.
+     *
+     * @return the message, or null when the coordinator closed the connection
+     */
     public synchronized Message receive() throws IOException {
         String line = reader.readLine();
 
@@ -74,12 +99,14 @@ public class WorkerClient implements AutoCloseable {
         return Message.fromJson(line);
     }
 
+    /** Closes the socket; any blocked reader then sees EOF/exception. */
     @Override
     public void close() throws IOException {
         socket.close();
         System.out.println("Disconnected from Coordinator.");
     }
 
+    /** Best-effort hostname reported in REGISTER (device identification). */
     private static String localHostname() {
         try {
             return InetAddress.getLocalHost().getHostName();
@@ -88,10 +115,21 @@ public class WorkerClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Worker entry point.
+     *
+     * Usage: {@code java worker.WorkerClient <host> [port] [threads]}
+     *
+     * Protocol flow: REGISTER -> { REQUEST_CHUNK ->
+     * CHUNK_ASSIGNMENT|WAIT|ABORT|DONE }* -> exit when the coordinator
+     * says DONE/ABORT, the connection closes, or the password is found.
+     */
     public static void main(String[] args) throws Exception {
         long startNs = System.nanoTime();
+        // ---- CLI arguments (all optional) ----
         String host = args.length > 0 ? args[0] : "127.0.0.1";
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 5000;
+        // Hashing threads: default to the machine's logical core count.
         int threadCount = args.length > 2
                 ? Integer.parseInt(args[2])
                 : Runtime.getRuntime().availableProcessors();
@@ -117,6 +155,8 @@ public class WorkerClient implements AutoCloseable {
                     .put("deviceType", "LAPTOP");
 
             client.send(new Message(MessageType.REGISTER, regReqId, regPayload));
+            // Registration is either acknowledged (with our workerId) or the
+            // run cannot proceed at all.
             Message ack = client.receive();
             if (ack == null || ack.getType() != MessageType.REGISTER_ACK) {
                 throw new IllegalStateException("Worker registration failed: " + (ack == null ? "Connection closed" : ack.getPayload()));
@@ -155,6 +195,8 @@ public class WorkerClient implements AutoCloseable {
 
                     switch (response.getType()) {
                         case WAIT:
+                            // No work right now (all chunks leased); poll again
+                            // shortly instead of holding a connection slot.
                             System.out.println("No chunks available. Waiting...");
                             Thread.sleep(500);
                             continue;
@@ -171,6 +213,7 @@ public class WorkerClient implements AutoCloseable {
 
                         case CHUNK_ASSIGNMENT:
 
+                            // ---- Decode the assignment payload ----
                             var p = response.getPayload();
 
                             long chunkId = p.path("chunkId").asLong();
@@ -184,12 +227,18 @@ public class WorkerClient implements AutoCloseable {
 
                             long chunkStartNs = System.nanoTime();
 
+                            // Fan the range out over the local thread pool;
+                            // returns the password if this chunk contains it.
                             String foundPassword = worker.processChunk(chunk, targetHash);
 
                             long elapsedMs = (System.nanoTime() - chunkStartNs) / 1_000_000;
 
                             System.out.printf("Chunk %d processed in %d ms | found=%b%n", chunkId, elapsedMs, foundPassword != null);
 
+                            // ---- Report the result back to the coordinator ----
+                            // workerId + chunkId + generation tie the result
+                            // to the lease; found=true must carry the password
+                            // so the coordinator can verify it itself.
                             var resultPayload = factory.objectNode()
                                     .put("workerId", workerId)
                                     .put("chunkId", chunkId)
@@ -202,6 +251,8 @@ public class WorkerClient implements AutoCloseable {
                             String resultRequestId = UUID.randomUUID().toString();
                             client.send(new Message(MessageType.CHUNK_RESULT, resultRequestId, resultPayload));
 
+                            // Wait for the coordinator's verdict before doing
+                            // more work (it may reject stale results).
                             Message resultAck = client.receive();
 
                             if (resultAck == null) {
@@ -212,6 +263,7 @@ public class WorkerClient implements AutoCloseable {
                             }
                             totalChunksProcessed++;
                             System.out.printf("Chunk %d accepted. Total processed: %d%n", chunkId, totalChunksProcessed);
+                            // Local early exit when the password came from US.
                             if (foundPassword != null) {
                                 System.out.println("Password found: " + foundPassword);
                                 break;
@@ -224,11 +276,13 @@ public class WorkerClient implements AutoCloseable {
                     break;
                 }
             } finally {
+                // Always hand the local thread pool back, even on errors.
                 worker.close();
             }
 
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
 
+            // Per-worker end-of-run summary (feeds the report's benchmarks).
             System.out.println("--------------------------------");
             System.out.println("Worker finished.");
             System.out.println("Chunks processed: " + totalChunksProcessed);

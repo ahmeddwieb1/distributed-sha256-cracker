@@ -9,13 +9,30 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * The coordinator's chunk queue: the whole keyspace split into ranges
+ * that workers pull one at a time.
+ *
+ * All public methods are synchronized - they form the single entry
+ * point to chunk state changes (assign / complete / requeue / cancel),
+ * which keeps allocation and fencing consistent even with many worker
+ * threads plus the lease-expiry scheduler running concurrently.
+ */
 public class ChunkManager {
 
+    /** All chunks, in creation order. */
     private final List<Chunk> chunks = new ArrayList<>();
 
+    /** Size (candidate count) of all accepted work so far. */
     private final AtomicLong completedCandidates = new AtomicLong();
+    /** Next chunk id to hand out. */
     private long nextChunkId = 0;
-    // determine the end by cal start + chunksize and create chunks and put in arraylist
+
+    /**
+     * Splits {@code totalCombinations} into ceil(total/chunkSize)
+     * consecutive chunks covering [0, totalCombinations); the last one
+     * is shorter when the keyspace does not divide evenly.
+     */
     public ChunkManager(long totalCombinations, long chunkSize) {
         if (totalCombinations <= 0 || chunkSize <= 0) {
             throw new IllegalArgumentException("Invalid keyspace");
@@ -27,6 +44,10 @@ public class ChunkManager {
         }
     }
 
+    /**
+     * Hands out the next PENDING chunk to the worker, creating its lease.
+     * Returns null when no chunk is available right now.
+     */
     public synchronized ChunkAssignment assignNextAssignment(String workerId, long leaseDuration) {
         for (Chunk chunk : chunks) {
             if (chunk.getStatus() == ChunkStatus.PENDING) {
@@ -43,6 +64,12 @@ public class ChunkManager {
         return null;
     }
 
+    /**
+     * Accepts a finished chunk. Delegates to
+     * {@link Chunk#complete(String, long)}, which rejects the update
+     * (IllegalStateException) if the chunk is no longer ASSIGNED to this
+     * worker/generation - i.e. the result is stale after a requeue.
+     */
     public synchronized void completeChunk(long chunkId, String workerId, long generation) {
         Chunk chunk = findChunkByChunkId(chunkId);
         if (chunk == null) {
@@ -75,6 +102,12 @@ public class ChunkManager {
         return chunk == null ? -1 : chunk.getEnd() - chunk.getStart();
     }
 
+    /**
+     * Fault-tolerance sweep, called periodically by the lease scheduler:
+     * every ASSIGNED chunk whose lease has expired goes back to PENDING
+     * (next assignment will bump its generation, invalidating any late
+     * result of the dead worker). Returns the number of requeued chunks.
+     */
     public synchronized int requeueExpiredChunks() {
         int requeued = 0;
         for (Chunk chunk : chunks) {
@@ -85,6 +118,7 @@ public class ChunkManager {
         return requeued;
     }
 
+    /** Linear lookup by id; chunk ids are dense (0..n-1) and runs are small. */
     private Chunk findChunkByChunkId(long chunkId) {
         for (Chunk chunk : chunks) {
             if (chunk.getChunkId() == chunkId) {
@@ -94,34 +128,35 @@ public class ChunkManager {
         return null;
     }
 
+    /** Total number of chunks the keyspace was split into. */
     public synchronized int getTotalChunks() {
         return chunks.size();
     }
 
+    /** Chunks fully searched and accepted (feeds the "done" detection). */
     public synchronized long getCompletedChunks() {
-
         return chunks.stream()
                 .filter(c -> c.getStatus() == ChunkStatus.COMPLETED)
                 .count();
     }
 
+    /** Chunks in any terminal state (COMPLETED or CANCELLED). */
     public synchronized long getFinishedChunks() {
-
         return chunks.stream()
                 .filter(c -> c.getStatus() == ChunkStatus.COMPLETED
                         || c.getStatus() == ChunkStatus.CANCELLED)
                 .count();
     }
 
+    /** Chunks not yet assigned to any worker. */
     public synchronized long getPendingChunks() {
-
         return chunks.stream()
                 .filter(c -> c.getStatus() == ChunkStatus.PENDING)
                 .count();
     }
 
+    /** Chunks currently leased to a worker (may be requeued on expiry). */
     public synchronized long getLeasedChunks() {
-
         return chunks.stream()
                 .filter(c -> c.getStatus() == ChunkStatus.ASSIGNED)
                 .count();
