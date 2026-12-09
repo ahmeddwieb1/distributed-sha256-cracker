@@ -1,6 +1,7 @@
 package worker;
 
 import common.Chunk;
+import hashing.PasswordGenerator;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -58,9 +59,11 @@ public class Worker implements AutoCloseable {
      * {@code found} flag so they stop as soon as anyone finds the
      * password.
      *
+     * @param generator  keyspace (charset + length) all candidates are decoded with
+     * @param targetHash target SHA-256 bytes
      * @return the found password, or null if the chunk contained no match
      */
-    public String processChunk(Chunk chunk, byte[] targetHash)
+    public String processChunk(Chunk chunk, PasswordGenerator generator, byte[] targetHash)
             throws InterruptedException, ExecutionException {
         long start = chunk.getStart();
         long end = chunk.getEnd();
@@ -101,7 +104,7 @@ public class Worker implements AutoCloseable {
                 long taskStartTime = System.currentTimeMillis();
                 System.out.printf("[Worker %s] Thread %s STARTED | Range [%d, %d)%n", workerId, threadName, taskStart, taskEnd);
                 try {
-                    return HashCracker.searchRange(taskStart, taskEnd, targetHash, found, cancelled);
+                    return HashCracker.searchRange(taskStart, taskEnd, generator, targetHash, found, cancelled);
                 }
                 finally {
                     long duration = System.currentTimeMillis() - taskStartTime;

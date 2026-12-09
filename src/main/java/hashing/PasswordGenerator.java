@@ -1,54 +1,82 @@
 package hashing;
 
 /**
- * Maps between candidate indexes and password strings.
+ * Maps candidate indexes to password strings for a given keyspace.
  *
- * The keyspace of all strings of {@link #PASSWORD_LENGTH} characters
- * over {@link #CHARSET} (size N) is enumerated as mixed-radix (base-N
- * odometer) numbers: candidate index {@code i} in {@code [0, N^L)} is
- * the base-N representation of {@code i}, with the first charset
- * character as the least-significant digit.
+ * The keyspace of all strings of {@code length} characters over
+ * {@code charset} (size N) is enumerated as mixed-radix (base-N
+ * odometer) numbers: candidate index {@code i} in {@code [0, N^L)}
+ * is the base-N representation of {@code i} with the first charset
+ * character as the LEAST-significant digit.
  *
- * With the default settings this means index 0 -> "aaaaa" and index
- * N^L-1 -> "99999", i.e. the first and last strings the cluster will
- * ever try - the two boundary test vectors from the project sheet.
+ * With the default settings (a-z0-9, L=5) index 0 -> "aaaaa" and
+ * index N^L-1 -> "99999" - the first and last strings searched and
+ * the two boundary test vectors from the project sheet.
  *
- * Stateless and thread-safe: one copy is shared by all worker threads.
+ * Instances are immutable and thread-safe; one instance can be shared
+ * by all worker threads of a run.
  */
 public final class PasswordGenerator {
 
-    /** Alphabet the candidates are built from (36 chars, "base-36"). */
-    public static final String CHARSET = "abcdefghijklmnopqrstuvwxyz0123456789";
+    /** Alphabet the candidates are built from. */
+    private final String charset;
+    /** Charset size, N - the base of the odometer. */
+    private final int charsetSize;
+    /** Password length L - digits per candidate. */
+    private final int length;
+    /** Keyspace size, N^L - the total number of possible candidates. */
+    private final long totalCombinations;
 
-    /** Number of characters per candidate (the password length L). */
-    public static final int PASSWORD_LENGTH = 5;
-
-    /** Size of the alphabet, N - the base of the odometer. */
-    public static final int CHARSET_SIZE = CHARSET.length();
-
-    /** Total candidates, N^L - the full keyspace size. */
-    public static final long TOTAL_COMBINATIONS = (long) Math.pow(CHARSET_SIZE, PASSWORD_LENGTH);
-
-    /** Utility class - no instances. */
-    private PasswordGenerator() {
+    public PasswordGenerator(String charset, int length) {
+        if (charset == null || charset.isEmpty()) {
+            throw new IllegalArgumentException("Char set must not be empty");
+        }
+        if (length <= 0) {
+            throw new IllegalArgumentException("Length must be positive");
+        }
+        this.charset = charset;
+        this.length = length;
+        this.charsetSize = charset.length();
+        long total = 1;
+        for (int i = 0; i < length; i++) {
+            total *= charsetSize;
+        }
+        this.totalCombinations = total;
     }
 
     /**
      * Decodes a candidate index into its password string (base-N
-     * odometer, least-significant digit first).
+     * odometer, first charset character = least-significant digit).
      *
-     * @param num    candidate index, {@code 0 <= num < N^length}
-     * @param length number of characters to generate
+     * @param num candidate index, must satisfy {@code 0 <= num < N^length}
+     * @return the corresponding password, e.g. index 0 -> "aaaaa"
      */
-    public static String indexToPassword(long num, int length) {
+    public String indexToPassword(long num) {
         char[] password = new char[length];
         for (int i = length - 1; i >= 0; i--) {
-            password[i] = CHARSET.charAt((int) (num % CHARSET_SIZE));
-            num /= CHARSET_SIZE;
+            password[i] = charset.charAt((int) (num % charsetSize));
+            num /= charsetSize;
         }
         return new String(password);
     }
-    public static void main(String[] args) throws Exception {
-        System.out.println(PasswordGenerator.indexToPassword(14000000, PASSWORD_LENGTH));
+
+    /** Charset size N. */
+    public int getCharsetSize() {
+        return charsetSize;
+    }
+
+    /** Password length L. */
+    public int getLength() {
+        return length;
+    }
+
+    /** Keyspace size N^L. */
+    public long getTotalCombinations() {
+        return totalCombinations;
+    }
+
+    /** The charset this generator builds candidates from. */
+    public String getCharset() {
+        return charset;
     }
 }

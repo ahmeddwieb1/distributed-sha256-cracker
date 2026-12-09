@@ -5,6 +5,7 @@ import common.Chunk;
 import common.Message;
 import common.MessageType;
 import hashing.HashingService;
+import hashing.PasswordGenerator;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -118,7 +119,13 @@ public class WorkerClient implements AutoCloseable {
     /**
      * Worker entry point.
      *
-     * Usage: {@code java worker.WorkerClient <host> [port] [threads]}
+     * Usage: {@code java worker.WorkerClient <host> [port] [threads] [device-label]}
+     *
+     * The worker carries NO per-run data: the target hash, charset, and
+     * password length L arrive from the coordinator inside the
+     * REGISTER_ACK (single source of truth), and the device label
+     * (4th argument, e.g. LAPTOP / DESKTOP / PHONE) is only a tag the
+     * coordinator displays in logs and the run summary.
      *
      * Protocol flow: REGISTER -> { REQUEST_CHUNK ->
      * CHUNK_ASSIGNMENT|WAIT|ABORT|DONE }* -> exit when the coordinator
@@ -136,12 +143,10 @@ public class WorkerClient implements AutoCloseable {
         if (threadCount <= 0) {
             throw new IllegalArgumentException("Thread count must be positive");
         }
+        // Device label reported to the coordinator in REGISTER (gap 8):
+        // used for identification in logs and in the run summary.
+        String deviceType = args.length > 3 ? args[3] : "LAPTOP";
         System.out.printf("Using %d hashing thread(s)%n", threadCount);
-        // Must match Main.TARGET_HEX
-        // >>>> 99999
-        String TARGET_HEX = "fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145";
-
-        byte[] targetHash = HashingService.targetToBytes(TARGET_HEX);
 
         var factory = JsonNodeFactory.instance;
 
@@ -152,7 +157,7 @@ public class WorkerClient implements AutoCloseable {
             var regPayload = factory.objectNode()
                     .put("hostname", localHostname())
                     .put("threadCount", threadCount)
-                    .put("deviceType", "LAPTOP");
+                    .put("deviceType", deviceType);
 
             client.send(new Message(MessageType.REGISTER, regReqId, regPayload));
             // Registration is either acknowledged (with our workerId) or the
@@ -168,7 +173,24 @@ public class WorkerClient implements AutoCloseable {
                 throw new IllegalStateException("Invalid workerId");
             }
 
+            // ---- Run parameters from the coordinator (single source of truth) ----
+            // The REGISTER_ACK carries targetHashHex, charset and
+            // passwordLength; the worker therefore works on whatever
+            // keyspace the coordinator configured, without its own copy.
+            var ackPayload = ack.getPayload();
+            String targetHex = ackPayload.path("targetHashHex").asText();
+            String charset = ackPayload.path("charset").asText();
+            int passwordLength = ackPayload.path("passwordLength").asInt();
+            if (targetHex.isEmpty() || charset.isEmpty() || passwordLength <= 0) {
+                throw new IllegalStateException(
+                        "REGISTER_ACK missing run parameters (targetHashHex/charset/passwordLength): " + ackPayload);
+            }
+
+            byte[] targetHash = HashingService.targetToBytes(targetHex);
+            PasswordGenerator generator = new PasswordGenerator(charset, passwordLength);
+
             System.out.println("Registered worker: " + workerId);
+            System.out.printf("Run: target=%s charset=%s length=%d keyspace=%d%n", targetHex, charset, passwordLength, generator.getTotalCombinations());
 
             // One Worker instance reuses its thread pool across chunks.
             Worker worker = new Worker(workerId, threadCount);
@@ -229,7 +251,7 @@ public class WorkerClient implements AutoCloseable {
 
                             // Fan the range out over the local thread pool;
                             // returns the password if this chunk contains it.
-                            String foundPassword = worker.processChunk(chunk, targetHash);
+                            String foundPassword = worker.processChunk(chunk, generator, targetHash);
 
                             long elapsedMs = (System.nanoTime() - chunkStartNs) / 1_000_000;
 

@@ -64,6 +64,11 @@ public class ClientHandler implements Runnable {
     private String workerId;
     /** Raw target SHA-256 bytes; used to verify a reported password. */
     private final byte[] targetHash;
+    /** Run charset; sent to each worker in REGISTER_ACK so the worker
+     *  never has its own per-run key data (single source of truth). */
+    private final String charset;
+    /** Run password length L; sent with the charset as above. */
+    private final int passwordLength;
 
     /**
      * @param socket         the worker connection to serve
@@ -77,6 +82,8 @@ public class ClientHandler implements Runnable {
      * @param runStats       per-run, per-worker statistics accumulator
      * @param startWallTimeNs run start (ns), for the summary timing
      * @param totalCandidates total candidates in the keyspace
+     * @param charset        run charset (sent to workers on registration)
+     * @param passwordLength run password length L (sent to workers)
      */
     public ClientHandler(
             Socket socket,
@@ -89,7 +96,9 @@ public class ClientHandler implements Runnable {
             CoordinatorServer server,
             RunStats runStats,
             long startWallTimeNs,
-            long totalCandidates
+            long totalCandidates,
+            String charset,
+            int passwordLength
     ) {
         this.socket = socket;
         this.activeConnections = activeConnections;
@@ -102,6 +111,8 @@ public class ClientHandler implements Runnable {
         this.runStats = runStats;
         this.startWallTimeNs = startWallTimeNs;
         this.totalCandidates = totalCandidates;
+        this.charset = charset;
+        this.passwordLength = passwordLength;
     }
 
     /**
@@ -186,7 +197,9 @@ public class ClientHandler implements Runnable {
 
     /**
      * Handles REGISTER: adds the worker to the registry and replies with
-     * REGISTER_ACK carrying the new workerId.
+     * REGISTER_ACK carrying the new workerId plus the run's keyspace
+     * parameters (charset, passwordLength) - the worker needs no local
+     * per-run configuration from then on.
      *
      * One connection = one worker: a second REGISTER on the same
      * connection is rejected.
@@ -229,6 +242,10 @@ public class ClientHandler implements Runnable {
 
             ObjectNode responsePayload = MAPPER.createObjectNode();
             responsePayload.put("workerId", workerId);
+            // Push the full run definition to the worker (single source of truth: the worker needs no local per-run configuration).
+            responsePayload.put("targetHashHex", HashingService.toHex(targetHash));
+            responsePayload.put("charset", charset);
+            responsePayload.put("passwordLength", passwordLength);
 
             sendMessage(writer, MessageType.REGISTER_ACK, message.getRequestId(), responsePayload);
 

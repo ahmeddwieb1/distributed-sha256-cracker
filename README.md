@@ -32,13 +32,16 @@ fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145
 
 ## How it works
 
-1. The coordinator builds the keyspace from `PasswordGenerator`:
-   - charset `abcdefghijklmnopqrstuvwxyz0123456789`
-   - password length `5`
-   - total combinations `60,466,176`
-2. `ChunkManager` splits the keyspace into chunks. With the current settings
-   this produces exactly **30 chunks** of 2,015,540 candidates each.
-3. A worker connects, sends `REGISTER`, and receives a `workerId`.
+1. The coordinator reads the run definition from its `Config` constants
+   (target hash, charset a-z0-9, length L=5 — edit the constants at the
+   top of `Main.java`) → keyspace `N^L`, e.g. `36^5 = 60,466,176` candidates.
+2. `ChunkManager` splits the keyspace into chunks. With the current
+   defaults this produces exactly **30 chunks** of 2,015,540 candidates
+   each.
+3. A worker connects, sends `REGISTER` (hostname, threads, device label),
+   and receives a `workerId` **plus the run definition** (target hash,
+   charset, length) — the coordinator is the single source of truth, so a
+   worker binary is identical for every test vector.
 4. The worker repeatedly sends `REQUEST_CHUNK`.
 5. The coordinator assigns a `PENDING` chunk with a lease and a generation
    number, or replies `WAIT`, `DONE`, or `ABORT`.
@@ -62,7 +65,7 @@ src/main/java/
 │   ├── ChunkAssignment.java      # chunk + lease sent to a worker
 │   ├── ChunkLease.java           # worker, generation, expiry
 │   ├── ChunkStatus.java          # PENDING / ASSIGNED / COMPLETED / CANCELLED
-│   ├── Config.java               # shared constants (target hash)
+│   ├── Config.java               # run definition (target, charset, length) + test vectors
 │   ├── Message.java              # JSON protocol envelope
 │   └── MessageType.java          # protocol message types
 ├── coordinator/
@@ -156,9 +159,10 @@ select it.
 
 Open the project, make sure the project SDK is Java 21, then run:
 
-- `Main` for the coordinator
+- `Main` for the coordinator (no arguments; the run is configured via
+  the constants at the top of `Main.java`)
 - `worker.WorkerClient` for the worker, with program arguments
-  `<coordinator-ip> 5000`
+  `<coordinator-ip> 5000 [<threads>] [<device-label>]`
 
 ## Run locally
 
@@ -171,6 +175,7 @@ java -cp dist/ds-cracker.jar Main
 Expected startup:
 
 ```text
+Target hash: fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145
 Total combinations: 60466176
 Chunk size: 2015540
 Total chunks: 30
@@ -180,16 +185,17 @@ Coordinator listening on port 5000
 Terminal 2 — worker:
 
 ```bash
-java -cp dist/ds-cracker.jar worker.WorkerClient 127.0.0.1 5000
+java -cp dist/ds-cracker.jar worker.WorkerClient 127.0.0.1 5000 4 LAPTOP
 ```
 
 Expected worker flow:
 
 ```text
-Using <N> hashing thread(s)
+Using 4 hashing thread(s)
 Connected to Coordinator: 127.0.0.1:5000
 Registered worker: <uuid>
-Worker <uuid> initialized with <N> threads
+Run: target=<64-hex> charset=<alphabet> length=5 keyspace=60466176
+Worker <uuid> initialized with 4 threads
 Assigned chunk 0 | range [0, 2015540) | generation=1
 Chunk 0 processed in ... ms | found=false
 Chunk 0 accepted. Total processed: 1
@@ -235,7 +241,7 @@ On Laptop B (worker):
 ```bash
 java -version               # must be Java 21
 nc -vz <laptop-A-ip> 5000   # or Test-NetConnection on Windows
-java -cp ds-cracker.jar worker.WorkerClient <laptop-A-ip> 5000
+java -cp ds-cracker.jar worker.WorkerClient <laptop-A-ip> 5000 4 LAPTOP
 ```
 
 Use the real Wi-Fi/LAN IP, not `127.0.0.1`, a Docker bridge IP (`172.x`), or a
@@ -243,25 +249,41 @@ minikube IP (`192.168.49.x`).
 
 ## Configuration
 
-Most settings are compile-time constants.
+The run definition (target hash, charset, length L — PDF: "the coordinator
+accepts a target hash, char set, and a password length L as inputs") lives in
+the constants at the top of `Main.java`, backed by `common/Config.java` which
+holds the standard test vectors. The coordinator sends the config to every
+worker in `REGISTER_ACK`; workers carry no per-run data.
 
 | Setting | Location | Default | Notes |
 |---|---|---|---|
+| target hash | `Main.java` `TARGET_HEX` | `fd5f...6145` (`99999`) | One constant to edit; candidates must re-hash to it |
+| password length L | `Main.java` `PASSWORD_LENGTH` | `5` | keyspace = N^L; the live stress test uses L=6 |
+| charset | `Main.java` `CHARSET` | `a-z0-9` | 36 characters by default |
 | `PORT` | `src/main/java/Main.java` | `5000` | Coordinator listen port |
-| `TARGET_HEX` | `common/Config.java` | `fd5f...6145` (`99999`) | Single shared constant used by coordinator and worker |
 | `LEASE_DURATION` | `Main.java` | `10_000` ms | Lease before a chunk is requeued if the worker is unresponsive |
 | `TARGET_CHUNK_COUNT` | `Main.java` | `30` | Chunk size is rounded up (ceiling), producing exactly 30 chunks |
-| `threadCount` | `WorkerClient` 3rd argument | all cores (`availableProcessors()`) | Hashing threads, e.g. `worker.WorkerClient <ip> <port> 4` |
-| `host`, `port` | `WorkerClient` arguments | `127.0.0.1`, `5000` | Pass coordinator IP/port |
+| `host`, `port` | `WorkerClient` args 1–2 | `127.0.0.1`, `5000` | Pass coordinator IP/port |
+| `threadCount` | `WorkerClient` arg 3 | all cores (`availableProcessors()`) | Hashing threads, e.g. `worker.WorkerClient <ip> <port> 4` |
+| `deviceType` | `WorkerClient` arg 4 | `LAPTOP` | Free-form label shown in coordinator logs + run summary (e.g. `DESKTOP`, `PHONE`) |
 | `LEASE_CHECK_INTERVAL_MS` | `CoordinatorServer.java` | `20` ms | Lease scheduler period |
 | `CONNECT_TIMEOUT_MS` | `worker/WorkerClient.java` | `5_000` ms | TCP connect timeout for the worker |
 | `READ_TIMEOUT_MS` | `worker/WorkerClient.java` | `120_000` ms | Socket read timeout for the worker |
-| `CHARSET` | `PasswordGenerator.java` | `a-z0-9` | 36 characters |
-| `PASSWORD_LENGTH` | `PasswordGenerator.java` | `5` | Keyspace size `36^5` |
 
-To change the target password, compute its SHA-256 hex digest and update
-`Config.TARGET_HEX`. The coordinator rejects a reported password that does not
-match its own target hash.
+To change the target password, edit `TARGET_HEX` in `Main.java`. The standard
+test vectors from the project sheet (L=5, charset a-z0-9) are ready to paste
+in `Config.java`:
+
+| Vector | Target SHA-256 | Expected |
+|---|---|---|
+| `aaaaa` | `ed968e840d10d2d313a870bc131a4e2c311d7ad09bdf32b3418147221f51a6e2` | index 0, found immediately |
+| `z9x2a` | `4bb69746315810346f5e4262a0c4e3bc5ee6e609625c9afee2b32b9e06fbd75f` | medium run |
+| `99999` | `fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145` | last index N^L-1 |
+| exhaust | 64 zeros | NOT FOUND, clean shutdown |
+
+The coordinator rejects a reported password that does not re-hash to its own
+target, so a wrong candidate can never "win". After editing a constant, rebuild
+`target/classes` / the jar (see the rebuild recipe above) and rerun.
 
 ## Protocol
 
@@ -273,8 +295,8 @@ Messages are newline-delimited JSON objects:
 
 | Type | Direction | Purpose | Payload fields |
 |---|---|---|---|
-| `REGISTER` | worker → coordinator | Join the cluster | `hostname`, `threadCount`, optional `deviceType` |
-| `REGISTER_ACK` | coordinator → worker | Registration accepted | `workerId` |
+| `REGISTER` | worker → coordinator | Join the cluster | `hostname`, `threadCount`, `deviceType` |
+| `REGISTER_ACK` | coordinator → worker | Registration accepted + run definition | `workerId`, `targetHashHex`, `charset`, `passwordLength` |
 | `REQUEST_CHUNK` | worker → coordinator | Ask for work | `workerId` |
 | `CHUNK_ASSIGNMENT` | coordinator → worker | Assign a chunk | `workerId`, `chunkId`, `start`, `end`, `generation`, `expiresAt` |
 | `WAIT` | coordinator → worker | No chunk currently available | `message`, `completedChunks`, `totalChunks` |
@@ -334,7 +356,7 @@ this codebase**:
 |---|---|---|---|
 | High (liveness) | `Main.java`, `Chunk.java` | `LEASE_DURATION` had been changed to `30_00L` (3 s) by mistake, and a chunk (~2M candidates) easily takes longer than that. The scheduler requeued chunks while workers were still hashing, and the late results were rejected, killing the single-worker run. | Lease set to `10_000L` (10 s). `Chunk.complete()` no longer rejects a result merely because the lease deadline has passed; status/worker/generation checks still reject genuinely stale (requeued/reassigned) results. |
 | Medium | `ClientHandler.handleChunkRequest()` | Chunk-assignment responses were written to the socket while holding the global `coordinatorState` monitor; a stalled client could block all other workers. | The response is built under the lock and sent after it is released. |
-| Medium | `Main.java` + `WorkerClient.java` | The target hash was duplicated in two files; changing only one side silently caused `Reported password does not match`. | Moved to `common/Config.TARGET_HEX`, used by both sides. |
+| Medium | `Main.java` + `WorkerClient.java` | The target hash was duplicated in two files; changing only one side silently caused `Reported password does not match`. | The target, charset and length are now defined once in `Main.java`/`common/Config.java`, and the coordinator sends the config to every worker in `REGISTER_ACK` — the worker carries no per-run data, so a mismatch is impossible by construction. |
 | Medium | `WorkerClient` | `new Socket(host, port)` had no connect timeout; a wrong IP or dropped packets hung for minutes. | Connect with a 5 s timeout (`CONNECT_TIMEOUT_MS`). |
 | Low | `Main.computeChunkSize` (floor division) | `totalCombinations / 30` produced 31 chunks, not 30. | `Math.ceilDiv(...)` now produces exactly 30 chunks of 2,015,540. |
 | Low | `CoordinatorServer` | `LEASE_CHECK_INTERVAL` had no unit in its name, easy to misread as seconds. | Renamed to `LEASE_CHECK_INTERVAL_MS` (20 ms, unchanged behavior). |
@@ -393,8 +415,11 @@ classpath. A bare `target/classes` directory is not enough.
 
 ### `Reported password does not match`
 
-The coordinator and worker are running different builds or different
-`TARGET_HEX` values. Use the same jar on both sides.
+The worker's SHA-256 of the reported candidate does not equal the
+coordinator's target. Since the target now travels in `REGISTER_ACK`, this
+should be impossible with a current build on both sides; if it still appears,
+rebuild the jar and make sure the worker prints the `Run: target=...` line in
+its startup log that matches the coordinator's `Target hash:` line.
 
 ### `Invalid chunk lease`
 

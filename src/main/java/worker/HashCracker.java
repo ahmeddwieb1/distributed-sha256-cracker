@@ -37,19 +37,21 @@ public final class HashCracker {
      *
      * @param start     first index (inclusive)
      * @param end       last index (exclusive)
+     * @param generator the keyspace (charset + length) that decodes indexes
      * @param targetHash raw SHA-256 bytes the candidates are compared against
      * @param found     shared flag; set by the winning thread, read as a stop condition
      * @param cancelled shared cooperative cancellation flag
      * @return the matching password if this thread claims it, else null
      */
-    public static String searchRange(long start, long end, byte[] targetHash, AtomicBoolean found, AtomicBoolean cancelled) {
+    public static String searchRange(long start, long end, PasswordGenerator generator,
+                                     byte[] targetHash, AtomicBoolean found, AtomicBoolean cancelled) {
         for (long i = start; i < end; i++) {
             // Cooperative exit checks - cheap, and done every iteration so
             // cancellation/found stops within one hash (~microseconds).
             if (found.get() || cancelled.get() || Thread.currentThread().isInterrupted()) {
                 return null;
             }
-            String password = PasswordGenerator.indexToPassword(i, PasswordGenerator.PASSWORD_LENGTH);
+            String password = generator.indexToPassword(i);
             if (HashingService.matches(password, targetHash)) {
                 // Exactly one thread claims the result (atomic CAS);
                 // the other(s) see found=true and return null.

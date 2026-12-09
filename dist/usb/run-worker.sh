@@ -3,9 +3,10 @@
 #
 # Usage:
 #   ./setup.sh            (extract the bundled JDK once)
-#   ./run-worker.sh <coordinator-ip> [port] [threads]
-#     e.g. ./run-worker.sh 192.168.1.17 5000 8
-#     (omit threads to use all available cores)
+#   ./run-worker.sh <coordinator-ip> [port] [threads] [device-label]
+#     e.g. ./run-worker.sh 192.168.1.17 5000 8 LAPTOP
+#     (omit threads to use all available cores;
+#      device-label tags the worker in the coordinator's logs/summary)
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +48,7 @@ fi
 HOST="$1"
 PORT="${2:-5000}"
 THREADS="${3:-}"
+DEVICE="${4:-LAPTOP}"
 
 # Quick reachability check before starting
 if command -v nc >/dev/null 2>&1; then
@@ -56,4 +58,4 @@ if command -v nc >/dev/null 2>&1; then
 fi
 
 echo "Starting worker -> $HOST:$PORT"
-exec "$JDK/bin/java" -cp "$DIR/ds-cracker.jar" worker.WorkerClient "$HOST" "$PORT" $THREADS
+exec "$JDK/bin/java" -cp "$DIR/ds-cracker.jar" worker.WorkerClient "$HOST" "$PORT" $THREADS "$DEVICE"

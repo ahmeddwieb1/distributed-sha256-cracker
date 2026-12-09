@@ -1,6 +1,7 @@
 
 package coordinator;
 
+import common.Config;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -49,8 +50,10 @@ public class CoordinatorServer implements AutoCloseable {
     private final RunStats runStats;
     /** Run start reference (ns) used for the final summary timing. */
     private final long startWallTimeNs;
-    /** Total candidates in the keyspace (N^L). */
+    /** Total candidates in the keyspace (N^L), derived from the config. */
     private final long totalCandidates;
+    /** Run keyspace: charset + length; sent to workers in REGISTER_ACK. */
+    private final Config config;
 
     /** Accept-loop flag; cleared by close() to end start(). */
     private volatile boolean running;
@@ -60,13 +63,15 @@ public class CoordinatorServer implements AutoCloseable {
     private static final long LEASE_CHECK_INTERVAL = 20;
 
     /**
-     * @param totalCandidates size of the keyspace for the final run summary
+     * @param config run keyspace (charset + length N^L); forwarded to every
+     *               worker on registration and used for the final summary
      * @throws IOException if the port cannot be bound
      */
-    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration, byte[] targetHash, long totalCandidates) throws IOException {
+    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration, byte[] targetHash, Config config) throws IOException {
         this.chunkManager = Objects.requireNonNull(chunkManager, "ChunkManager is required");
         this.workerRegistry = Objects.requireNonNull(workerRegistry, "WorkerRegistry is required");
         this.coordinatorState = Objects.requireNonNull(coordinatorState, "coordinatorState is required");
+        this.config = Objects.requireNonNull(config, "Config is required");
         if (leaseDuration <= 0) {
             throw new IllegalArgumentException("Lease duration must be positive");
         }
@@ -76,6 +81,7 @@ public class CoordinatorServer implements AutoCloseable {
             throw new IllegalArgumentException("Invalid SHA-256 target hash");
         }
         this.targetHash = targetHash.clone();
+        long totalCandidates = config.totalCombinations();
         if (totalCandidates <= 0) {
             throw new IllegalArgumentException("Total candidates must be positive");
         }
@@ -135,7 +141,9 @@ public class CoordinatorServer implements AutoCloseable {
                                     this,
                                     runStats,
                                     startWallTimeNs,
-                                    totalCandidates
+                                    totalCandidates,
+                                    config.getCharset(),
+                                    config.getLength()
                             )
                     );
                 } catch (RejectedExecutionException e) {
