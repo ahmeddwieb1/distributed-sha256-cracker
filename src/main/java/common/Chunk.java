@@ -93,6 +93,23 @@ public class Chunk {
         lease = null;
         return true;
     }
+
+    /**
+     * Requeues this chunk if the given worker still holds it, regardless
+     * of the lease deadline - used when its heartbeats stopped (dead
+     * worker detected). A PENDING chunk whose last assignee is the same
+     * worker is left alone: the generic lease sweep already covers it.
+     */
+    public boolean requeueIfHeldBy(String workerId) {
+        if (status == ChunkStatus.ASSIGNED
+                && lease != null
+                && workerId.equals(lease.getWorkerId())) {
+            status = ChunkStatus.PENDING;
+            lease = null;
+            return true;
+        }
+        return false;
+    }
     public void cancel() {
         if (status == ChunkStatus.COMPLETED) {
             throw new IllegalStateException("Chunk already completed");

@@ -25,7 +25,9 @@ fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145
 - [Run on two laptops over LAN](#run-on-two-laptops-over-lan)
 - [Configuration](#configuration)
 - [Protocol](#protocol)
+- [Global cancellation (≤ 1 s)](#global-cancellation--1-s)
 - [Chunk lifecycle and leases](#chunk-lifecycle-and-leases)
+- [Fault tolerance (heartbeats + leases)](#fault-tolerance-heartbeats--leases)
 - [Verification checklist](#verification-checklist)
 - [Code review findings](#code-review-findings)
 - [Troubleshooting](#troubleshooting)
@@ -50,7 +52,8 @@ fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145
 7. The coordinator validates the worker, chunk, generation, and password hash,
    marks the chunk `COMPLETED`, records the password if found, and sends
    `RESULT_ACK`.
-8. If a worker disappears, its lease expires and the chunk is requeued.
+8. If a worker disappears, its heartbeats stop (or its lease expires) and the
+   chunk is requeued (see [Fault tolerance](#fault-tolerance-heartbeats--leases)).
 
 The password `99999` is the last candidate in the keyspace, so a single worker
 processes all 30 chunks before finding it.
@@ -305,7 +308,7 @@ Messages are newline-delimited JSON objects:
 | `ABORT` | coordinator → worker | Stop; password already found. Sent both **as a reply to `REQUEST_CHUNK`** and **as an unsolicited push** (broadcast to all workers when any of them finds the target) | `message` |
 | `DONE` | coordinator → worker | All chunks completed | `message`, `completedChunks`, `totalChunks` |
 | `ERROR` | coordinator → worker | Request rejected | `message` |
-| `HEARTBEAT` | — | Declared but not implemented | — |
+| `HEARTBEAT` | worker → coordinator | Liveness ping every 2 s (one-way, no response) | `workerId`, `chunkId` (-1 when idle), `generation` |
 
 Every message must have a non-blank `requestId` and an object payload. The
 coordinator echoes the request ID in its response, but the current worker does
@@ -369,6 +372,29 @@ PENDING --assign(worker, lease)--> ASSIGNED --complete(worker, generation)--> CO
   requeued is still accepted; once the chunk is requeued or reassigned, the
   status/worker/generation checks reject the stale result.
 
+## Fault tolerance (heartbeats + leases)
+
+The cluster must survive a worker that crashes, closes its lid, or loses Wi-Fi
+mid-run (PDF Requirement 2). Two independent mechanisms reclaim the dead
+worker's work:
+
+- **Heartbeats (fast, explicit liveness).** Each worker sends a one-way
+  `HEARTBEAT` every 2 s on its own daemon thread (it keeps sending while the
+  main thread is inside `processChunk`). The ping carries the chunk the worker
+  is hashing, and the coordinator answers with nothing. The coordinator's
+  lease scheduler also sweeps liveness on the same 20 ms tick: a worker with
+  no heartbeat for 7 s (3+ missed pings) is logged as
+  `Worker … declared dead: no heartbeat for … ms` and its exact chunk is
+  requeued to `PENDING` immediately via `ChunkManager.requeueWorkerChunks()`,
+  so a surviving device picks up the same range within ~7 s.
+- **Leases (backstop).** Every assignment carries a 10 s lease; the same
+  scheduler requeues chunks whose lease expired, covering the window before
+  the first heartbeat arrives and any case heartbeats miss.
+
+Both paths go through the same chunk state machine, and re-assignment bumps the
+generation, so a zombie worker that resurfaces with a late result is still
+fenced out (`Invalid chunk lease` rejection).
+
 ## Verification checklist
 
 Use this for local or two-laptop testing:
@@ -389,6 +415,12 @@ Use this for local or two-laptop testing:
       and `Cancelled chunk … dropped (run ended); exiting`.
 - [ ] Every worker's `Worker finished.` appears within 1 s of the
       coordinator's `Target password found` line (timestamps in the logs).
+- [ ] Coordinator keeps receiving `Received: HEARTBEAT` from healthy workers
+      (every ~2 s).
+- [ ] Crash test: `kill -9` a worker mid-run → coordinator logs
+      `Worker … declared dead: no heartbeat for … ms` and
+      `Requeued chunk … from dead worker …` within ~7 s, and the surviving
+      worker completes the reclaimed chunk; the run still ends `FOUND`.
 
 ## Code review findings
 
@@ -414,8 +446,10 @@ Known limitations (intentionally not changed):
 - No authentication or TLS: any host that can reach port 5000 can register and
   submit results. Keep it on a trusted LAN.
 - No automated tests; verification is the manual checklist above.
-- The worker does not renew the lease while hashing; for larger keyspaces add
-  heartbeats/lease renewal.
+- The worker does not renew the lease while hashing (the heartbeat is
+  liveness detection, not a lease renewal). A chunk must therefore finish
+  inside one lease (default 10 s); for much larger keyspaces use smaller
+  chunks or a longer `LEASE_DURATION`.
 
 ## Troubleshooting
 

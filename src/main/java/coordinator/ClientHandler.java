@@ -222,8 +222,36 @@ public class ClientHandler implements Runnable {
             case CHUNK_RESULT:
                 handleChunkResult(message);
                 break;
+            case HEARTBEAT:
+                handleHeartbeat(message);
+                break;
             default:
                 sendError(message.getRequestId(), "Unsupported message type: " + message.getType());
+        }
+    }
+
+    /**
+     * Handles a worker HEARTBEAT (PDF Requirement 2): a liveness ping
+     * the worker sends every few seconds on its own thread. It carries
+     * the chunk the worker is hashing right now, so the coordinator can
+     * requeue exactly that range the moment heartbeats stop.
+     *
+     * One-way by design: nothing is answered, so a slow/dead worker
+     * never has to wait for a response, and this stays O(1) per tick
+     * even on a big cluster.
+     */
+    private void handleHeartbeat(Message message) {
+        if (workerId == null) {
+            return; // heartbeat on an unregistered connection: ignore
+        }
+        JsonNode payload = message.getPayload();
+
+        long chunkId = payload != null ? payload.path("chunkId").asLong(-1) : -1;
+        long generation = payload != null ? payload.path("generation").asLong(0) : 0;
+
+        WorkerInfo info = workerRegistry.getWorker(workerId);
+        if (info != null) {
+            info.touch(System.currentTimeMillis(), chunkId, generation);
         }
     }
 

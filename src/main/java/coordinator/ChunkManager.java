@@ -118,6 +118,25 @@ public class ChunkManager {
         return requeued;
     }
 
+    /**
+     * Fault-tolerance sweep for one specific worker (PDF Requirement 2):
+     * returns every chunk this worker still holds - ASSIGNED, or even
+     * PENDING but carrying a stale lease record of its - and puts it
+     * back to PENDING so a surviving worker can take the exact same
+     * range. Returns the number of requeued chunks.
+     */
+    public synchronized int requeueWorkerChunks(String workerId) {
+        int requeued = 0;
+        for (Chunk chunk : chunks) {
+            if (chunk.requeueIfHeldBy(workerId)) {
+                requeued++;
+                System.out.printf("[Coordinator] Requeued chunk %d from dead worker %s%n",
+                        chunk.getChunkId(), workerId);
+            }
+        }
+        return requeued;
+    }
+
     /** Linear lookup by id; chunk ids are dense (0..n-1) and runs are small. */
     private Chunk findChunkByChunkId(long chunkId) {
         for (Chunk chunk : chunks) {

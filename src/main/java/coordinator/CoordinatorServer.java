@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -66,10 +67,14 @@ public class CoordinatorServer implements AutoCloseable {
 
     /** Accept-loop flag; cleared by close() to end start(). */
     private volatile boolean running;
-    /** Scans for expired chunk leases so dead workers' work gets reclaimed. */
+    /** Scans for expired chunk leases / silent (dead) workers. */
     private final ScheduledExecutorService leaseScheduler = Executors.newSingleThreadScheduledExecutor();
-    /** Period of the lease scan, in ms. */
+    /** Period of the lease / heartbeat scan, in ms. */
     private static final long LEASE_CHECK_INTERVAL = 20;
+    /** A worker is declared dead after this much heartbeat silence (3+
+     *  missed pings at the worker's 2 s interval). Must stay above the
+     *  worker's heartbeat interval. */
+    private static final long HEARTBEAT_DEAD_AFTER_MS = 7_000;
 
     /**
      * @param config run keyspace (charset + length N^L); forwarded to every
@@ -280,11 +285,46 @@ public class CoordinatorServer implements AutoCloseable {
                 if (requeued > 0) {
                     System.out.printf("[Coordinator] Requeued %d expired chunks%n", requeued);
                 }
+                detectDeadWorkers();
             } catch (Exception e) {
                 System.err.println(
                         "[Coordinator] Lease scheduler error: " + e.getMessage()
                 );
             }
         }, LEASE_CHECK_INTERVAL, LEASE_CHECK_INTERVAL, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Heartbeat liveness sweep (PDF Requirement 2): a worker that has not
+     * sent a HEARTBEAT for {@link #HEARTBEAT_DEAD_AFTER_MS} is declared
+     * dead (crash, closed lid, Wi-Fi off). Its exact chunk - remembered
+     * from the last heartbeat and/or still visible as ASSIGNED - is
+     * requeued immediately, so a surviving device takes over the same
+     * range without waiting for the full lease to expire.
+     *
+     * Called by the lease scheduler (single thread); the stale-result
+     * fencing (generation bump on re-assignment) still protects against a
+     * zombie worker that comes back and reports late results.
+     */
+    private void detectDeadWorkers() {
+        long now = System.currentTimeMillis();
+        List<WorkerInfo> workers = workerRegistry.snapshot();
+        if (workers.isEmpty()) {
+            return;
+        }
+        for (WorkerInfo info : workers) {
+            long sinceMs = now - info.getLastHeartbeatMs();
+            if (sinceMs < HEARTBEAT_DEAD_AFTER_MS) {
+                continue;
+            }
+            // Heartbeat stopped: log once, then reclaim the exact range
+            // it was holding. (Requeue details are logged by ChunkManager.)
+            if (info.flagDead()) {
+                System.out.printf(
+                        "[Coordinator] Worker %s (%s) declared dead: no heartbeat for %d ms%n",
+                        info.getWorkerId(), info.getHostname(), sinceMs);
+            }
+            chunkManager.requeueWorkerChunks(info.getWorkerId());
+        }
     }
 }

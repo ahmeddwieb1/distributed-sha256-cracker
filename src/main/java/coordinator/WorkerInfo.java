@@ -15,6 +15,34 @@ public class WorkerInfo {
     int threadCount;
     /** Peer address of the worker's TCP connection. */
     String remoteAddress;
+    /** Wall clock (ms) of the last HEARTBEAT received; 0 until the first one. */
+    volatile long lastHeartbeatMs;
+    /** Chunk the worker is hashing right now, per its latest HEARTBEAT (-1 = idle). */
+    volatile long activeChunkId;
+    /** Lease generation of the worker's current chunk (per its HEARTBEAT). */
+    volatile long activeGeneration;
+
+    /** The scheduler already reported this worker as dead; cleared again
+     *  by {@link #touch} if heartbeats resume. */
+    volatile boolean deadFlagged;
+
+    /** Liveness mark from a received HEARTBEAT. */
+    public void touch(long nowMs, long activeChunkId, long activeGeneration) {
+        this.lastHeartbeatMs = nowMs;
+        this.activeChunkId = activeChunkId;
+        this.activeGeneration = activeGeneration;
+        this.deadFlagged = false;
+    }
+
+    /** Marks the worker dead (heartbeat silence exceeded); returns true
+     *  only on the transition, so the log line prints once. */
+    public boolean flagDead() {
+        if (deadFlagged) {
+            return false;
+        }
+        deadFlagged = true;
+        return true;
+    }
 
     public WorkerInfo(String workerId, String hostname, String deviceType, int threadCount, String remoteAddress) {
         this.workerId = workerId;
@@ -22,6 +50,12 @@ public class WorkerInfo {
         this.deviceType = deviceType;
         this.threadCount = threadCount;
         this.remoteAddress = remoteAddress;
+        // The worker counts as "last heard" at registration, so the
+        // dead check has a full dead-after window before the first
+        // expected HEARTBEAT (which arrives ~2 s in) can be missed.
+        this.lastHeartbeatMs = System.currentTimeMillis();
+        this.activeChunkId = -1;
+        this.activeGeneration = 0;
     }
 
     public String getWorkerId() {
@@ -64,5 +98,16 @@ public class WorkerInfo {
         this.remoteAddress = remoteAddress;
     }
 
+    public long getLastHeartbeatMs() {
+        return lastHeartbeatMs;
+    }
+
+    public long getActiveChunkId() {
+        return activeChunkId;
+    }
+
+    public long getActiveGeneration() {
+        return activeGeneration;
+    }
 
 }

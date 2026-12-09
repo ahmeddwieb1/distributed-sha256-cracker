@@ -45,6 +45,10 @@ public class WorkerClient implements AutoCloseable {
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     /** Max time the main thread waits for the next coordinator reply. */
     private static final int READ_TIMEOUT_MS = 15_000;
+    /** Liveness ping interval (PDF Requirement 2). The coordinator declares
+     *  a worker dead after ~3 missed pings, so keep this well below that
+     *  window; see HEARTBEAT_DEAD_AFTER_MS in CoordinatorServer. */
+    private static final long HEARTBEAT_INTERVAL_MS = 2_000;
 
     /** Sentinel placed in the inbox when the coordinator closed the
      *  connection (as opposed to an explicit ABORT message). */
@@ -72,6 +76,18 @@ public class WorkerClient implements AutoCloseable {
     private Thread readerThread;
     /** Run start reference (ns at construction) for the cancellation log line. */
     private final long startNano = System.nanoTime();
+
+    /** Chunk the main loop is hashing right now, -1 when idle. Published
+     *  by the main thread, read by the heartbeat thread so every ping
+     *  carries the in-flight chunk id/generation - that is what lets the
+     *  coordinator requeue our exact range if we die mid-chunk. */
+    private volatile long activeChunkId = -1;
+    /** Generation of the in-flight chunk (meaningful only with a chunk id). */
+    private volatile long activeGeneration = 0;
+    /** Liveness-ping thread (daemon, ends with the JVM / connection). */
+    private Thread heartbeatThread;
+    /** Stops the heartbeat thread once the connection is over. */
+    private volatile boolean heartbeatStopped;
 
     /**
      * Connects to the coordinator and prepares the buffered I/O pair.
@@ -126,6 +142,48 @@ public class WorkerClient implements AutoCloseable {
      */
     public void setCancellationHook(Runnable cancellationHook) {
         this.cancellationHook = cancellationHook;
+    }
+
+    /**
+     * Starts the liveness-ping thread (PDF Requirement 2). Every
+     * {@link #HEARTBEAT_INTERVAL_MS} the worker sends a one-way HEARTBEAT
+     * carrying its workerId plus the chunk it is hashing right now
+     * (published by the main loop as assignments arrive). One-way by
+     * design: the coordinator answers with nothing, so a healthy worker
+     * never waits on the network for liveness.
+     *
+     * The thread is a daemon and stops itself when the connection ends:
+     * sending on a closed socket throws IOException, which is the stop
+     * signal - once that happens it exits and stays out (the JVM exits
+     * anyway, so no restart is attempted). Must be called after
+     * REGISTER, when the workerId is known.
+     */
+    public void startHeartbeats(String workerId) {
+        heartbeatThread = new Thread(() -> {
+            while (!heartbeatStopped && !runEnded && !socket.isClosed()) {
+                try {
+                    var payload = JsonNodeFactory.instance.objectNode()
+                            .put("workerId", workerId)
+                            .put("chunkId", activeChunkId)
+                            .put("generation", activeGeneration);
+                    // Fire-and-forget: no response is expected.
+                    send(new Message(MessageType.HEARTBEAT,
+                            UUID.randomUUID().toString(), payload));
+                } catch (IOException e) {
+                    // Socket died. The reader thread is the authority on
+                    // the run ending; just stop pinging on this socket.
+                    break;
+                }
+                try {
+                    Thread.sleep(HEARTBEAT_INTERVAL_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }, "worker-heartbeat");
+        heartbeatThread.setDaemon(true);
+        heartbeatThread.start();
     }
 
     /**
@@ -226,9 +284,21 @@ public class WorkerClient implements AutoCloseable {
         }
     }
 
-    /** Closes the socket; the reader thread then sees EOF and ends. */
+    /**
+     * Publishes the chunk the main loop is hashing right now to the
+     * heartbeat thread (-1 when idle), so a dead worker's pings told the
+     * coordinator exactly which range it held.
+     */
+    public void setActiveChunk(long chunkId, long generation) {
+        this.activeChunkId = chunkId;
+        this.activeGeneration = generation;
+    }
+
+    /** Closes the socket; the reader thread and the heartbeat thread
+     *  then observe the dead socket and end. */
     @Override
     public void close() throws IOException {
+        heartbeatStopped = true;
         socket.close();
         System.out.println("Disconnected from Coordinator.");
     }
@@ -338,6 +408,8 @@ public class WorkerClient implements AutoCloseable {
             Worker worker = new Worker(workerId, threadCount);
             // The reader thread cancels the in-flight chunk on ABORT/EOF.
             client.setCancellationHook(worker::cancelCurrentChunk);
+            // Liveness pings to the coordinator (PDF Requirement 2).
+            client.startHeartbeats(workerId);
 
             long totalChunksProcessed = 0;
 
@@ -346,6 +418,9 @@ public class WorkerClient implements AutoCloseable {
                 // ---------------- WORK LOOP ----------------
 
                 while (true) {
+                    // Idle again (no chunk in flight) until a new assignment
+                    // arrives; the heartbeat reports that state.
+                    client.setActiveChunk(-1, 0);
                     String requestId = UUID.randomUUID().toString();
 
                     var requestPayload = factory.objectNode().put("workerId", workerId);
@@ -397,6 +472,11 @@ public class WorkerClient implements AutoCloseable {
                             System.out.printf("Assigned chunk %d | range [%d, %d) | generation=%d%n", chunkId, start, end, generation);
 
                             Chunk chunk = new Chunk(chunkId, start, end);
+
+                            // Tell the heartbeat thread what we are about to
+                            // hash, so a ping mid-chunk reports this exact
+                            // range to the coordinator.
+                            client.setActiveChunk(chunkId, generation);
 
                             long chunkStartNs = System.nanoTime();
 

@@ -2,7 +2,6 @@ package common;
 
 /**
  * All message types of the coordinator<->worker protocol.
- * (HEARTBEAT is declared for future use but not sent yet.)
  */
 public enum MessageType {
     /** worker -> coordinator: join the cluster. */
@@ -17,7 +16,9 @@ public enum MessageType {
     CHUNK_RESULT,
     /** coordinator -> worker: result accepted (or politely rejected). */
     RESULT_ACK,
-    /** reserved for worker liveness pings. */
+    /** worker -> coordinator: liveness ping every 2 s while a worker is
+     *  connected; carries the chunk being hashed (so a dead worker's exact
+     *  range can be requeued); answered with nothing. */
     HEARTBEAT,
     /** coordinator -> worker: stop all work, password already found. */
     ABORT,
