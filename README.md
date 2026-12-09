@@ -128,32 +128,27 @@ java -cp "target\classes;target\dependency\*" Main
 java -cp "target\classes;target\dependency\*" worker.WorkerClient 127.0.0.1 5000
 ```
 
-### Prebuilt self-contained jar
+### Self-contained jar (`./build.sh` — recommended)
 
-`dist/ds-cracker.jar` contains the compiled classes and Jackson, so it needs
-only Java 21:
+One command after any source change: compiles `src/main/java`, rebuilds
+`dist/ds-cracker.jar` (classes + Jackson), and — when the Ventoy USB is
+mounted — re-copies the jar into `/media/dwieb/Ventoy/ds-worker/` with an
+md5 check, so the USB worker bundle can never silently hold a stale build.
 
 ```bash
-java -cp dist/ds-cracker.jar Main
+./build.sh
+```
+
+Then run:
+
+```bash
+java -cp dist/ds-cracker.jar Main [target]
 java -cp dist/ds-cracker.jar worker.WorkerClient 127.0.0.1 5000
 ```
 
-`dist/` is gitignored. If the jar is missing, rebuild it from `target/classes`
-and the Jackson jars, or use the Maven classpath above.
-
-To rebuild the self-contained jar after `mvn compile`:
-
-```bash
-PROJECT="$PWD"
-rm -rf /tmp/ds-fatjar && mkdir -p /tmp/ds-fatjar
-cp -r target/classes/* /tmp/ds-fatjar/
-cd /tmp/ds-fatjar
-unzip -qo ~/.m2/repository/com/fasterxml/jackson/core/jackson-databind/2.17.2/jackson-databind-2.17.2.jar
-unzip -qo ~/.m2/repository/com/fasterxml/jackson/core/jackson-core/2.17.2/jackson-core-2.17.2.jar
-unzip -qo ~/.m2/repository/com/fasterxml/jackson/core/jackson-annotations/2.17.2/jackson-annotations-2.17.2.jar
-rm -f META-INF/MANIFEST.MF
-jar --create --file "$PROJECT/dist/ds-cracker.jar" -C /tmp/ds-fatjar .
-```
+`dist/` is gitignored. If the jar is missing, just run `./build.sh`
+(needs the three Jackson 2.17.2 jars under
+`~/.m2/repository/com/fasterxml/jackson/core`, fetched once via Maven/IntelliJ).
 
 `Main` is in the default package, so run the jar with `-cp`; `java -jar` cannot
 select it.
@@ -162,8 +157,9 @@ select it.
 
 Open the project, make sure the project SDK is Java 21, then run:
 
-- `Main` for the coordinator (no arguments; the run is configured via
-  the constants at the top of `Main.java`)
+- `Main` for the coordinator; optional program argument = the target
+  (a vector name like `99999`, or a 64-char SHA-256 hex). With no argument
+  the `TARGET_HEX` constant in `Main.java` is used.
 - `worker.WorkerClient` for the worker, with program arguments
   `<coordinator-ip> 5000 [<threads>] [<device-label>]`
 
@@ -173,6 +169,9 @@ Terminal 1 — coordinator:
 
 ```bash
 java -cp dist/ds-cracker.jar Main
+# or override the compiled default target without rebuilding:
+java -cp dist/ds-cracker.jar Main aaaaa
+java -cp dist/ds-cracker.jar Main fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145
 ```
 
 Expected startup:
@@ -231,19 +230,22 @@ in [`dist/README-LAN-TEST.md`](dist/README-LAN-TEST.md).
 
 Short version:
 
-On Laptop A (coordinator):
+On Laptop A (coordinator) — pass the target here; the worker picks it up:
 
 ```bash
 hostname -I                 # use the Wi-Fi/LAN IPv4 address
 sudo ufw allow 5000/tcp     # if ufw is active
-java -cp dist/ds-cracker.jar Main
+java -cp dist/ds-cracker.jar Main 99999
 ```
 
-On Laptop B (worker):
+On Laptop B (worker) — if it has no Java, the USB bundle
+(`/media/<user>/Ventoy/ds-worker/` on the Ventoy stick; see
+`dist/usb/README-USB.md`) bundles a JDK and a run script:
 
 ```bash
-java -version               # must be Java 21
-nc -vz <laptop-A-ip> 5000   # or Test-NetConnection on Windows
+cd /media/<user>/Ventoy/ds-worker
+./run-worker.sh <laptop-A-ip> 5000            # bundled JDK, no install
+# or, if Java 21 is installed:
 java -cp ds-cracker.jar worker.WorkerClient <laptop-A-ip> 5000 4 LAPTOP
 ```
 
@@ -256,11 +258,28 @@ The run definition (target hash, charset, length L — PDF: "the coordinator
 accepts a target hash, char set, and a password length L as inputs") lives in
 the constants at the top of `Main.java`, backed by `common/Config.java` which
 holds the standard test vectors. The coordinator sends the config to every
-worker in `REGISTER_ACK`; workers carry no per-run data.
+worker in `REGISTER_ACK`; **workers carry no target of their own** — they are
+stateless and take the target from the coordinator at registration.
+
+**Switching targets needs no rebuild at all.** The target is an optional
+first argument to `Main`:
+
+```bash
+java -cp dist/ds-cracker.jar Main aaaaa      # named vector
+java -cp dist/ds-cracker.jar Main 99999      # named vector (the last keyspace index)
+java -cp dist/ds-cracker.jar Main fd5f56...  # any 64-char SHA-256 hex
+# compute one for a new secret with:  echo -n <password> | sha256sum
+```
+
+With no argument, the compiled `TARGET_HEX` default is used (and any
+overridden target is printed with a `(from command line)` marker at startup,
+so a mismatched/stale run is visible at a glance). The worker on the other
+laptop always runs exactly what the coordinator currently has — nothing on the
+worker side ever needs to change.
 
 | Setting | Location | Default | Notes |
 |---|---|---|---|
-| target hash | `Main.java` `TARGET_HEX` | `fd5f...6145` (`99999`) | One constant to edit; candidates must re-hash to it |
+| target hash | `Main` arg 1, else `TARGET_HEX` constant | `fd5f...6145` (`99999`) | Vector name (`aaaaa`, `z9x2a`, `99999`, `imcq6`, `not-found`) or raw 64-char hex; forwarded to workers in `REGISTER_ACK` |
 | password length L | `Main.java` `PASSWORD_LENGTH` | `5` | keyspace = N^L; the live stress test uses L=6 |
 | charset | `Main.java` `CHARSET` | `a-z0-9` | 36 characters by default |
 | `PORT` | `src/main/java/Main.java` | `5000` | Coordinator listen port |
@@ -285,8 +304,10 @@ in `Config.java`:
 | exhaust | 64 zeros | NOT FOUND, clean shutdown |
 
 The coordinator rejects a reported password that does not re-hash to its own
-target, so a wrong candidate can never "win". After editing a constant, rebuild
-`target/classes` / the jar (see the rebuild recipe above) and rerun.
+target, so a wrong candidate can never "win".
+
+The only reason to run `./build.sh` is that you changed *code* (not the
+target) — it re-compiles, rebuilds the jar, and syncs the USB bundle.
 
 ## Protocol
 
