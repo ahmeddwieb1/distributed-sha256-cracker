@@ -268,7 +268,7 @@ worker in `REGISTER_ACK`; workers carry no per-run data.
 | `deviceType` | `WorkerClient` arg 4 | `LAPTOP` | Free-form label shown in coordinator logs + run summary (e.g. `DESKTOP`, `PHONE`) |
 | `LEASE_CHECK_INTERVAL_MS` | `CoordinatorServer.java` | `20` ms | Lease scheduler period |
 | `CONNECT_TIMEOUT_MS` | `worker/WorkerClient.java` | `5_000` ms | TCP connect timeout for the worker |
-| `READ_TIMEOUT_MS` | `worker/WorkerClient.java` | `120_000` ms | Socket read timeout for the worker |
+| `READ_TIMEOUT_MS` | `worker/WorkerClient.java` | `15_000` ms | Cap on how long the worker waits for one coordinator reply; with the dedicated reader thread this is only a last-resort timeout (a dead coordinator also surfaces as EOF) |
 
 To change the target password, edit `TARGET_HEX` in `Main.java`. The standard
 test vectors from the project sheet (L=5, charset a-z0-9) are ready to paste
@@ -302,7 +302,7 @@ Messages are newline-delimited JSON objects:
 | `WAIT` | coordinator → worker | No chunk currently available | `message`, `completedChunks`, `totalChunks` |
 | `CHUNK_RESULT` | worker → coordinator | Submit a result | `workerId`, `chunkId`, `generation`, `found`, optional `password` |
 | `RESULT_ACK` | coordinator → worker | Result accepted | `accepted`, `workerId`, `chunkId`, `found`, `passwordRecorded` |
-| `ABORT` | coordinator → worker | Stop; password already found | `message` |
+| `ABORT` | coordinator → worker | Stop; password already found. Sent both **as a reply to `REQUEST_CHUNK`** and **as an unsolicited push** (broadcast to all workers when any of them finds the target) | `message` |
 | `DONE` | coordinator → worker | All chunks completed | `message`, `completedChunks`, `totalChunks` |
 | `ERROR` | coordinator → worker | Request rejected | `message` |
 | `HEARTBEAT` | — | Declared but not implemented | — |
@@ -310,6 +310,45 @@ Messages are newline-delimited JSON objects:
 Every message must have a non-blank `requestId` and an object payload. The
 coordinator echoes the request ID in its response, but the current worker does
 not verify that the response ID matches its request.
+
+## Global cancellation (≤ 1 s)
+
+The project requires that when one device finds the target, every other device
+**stops computing and exits cleanly within 1 second**. The mechanism:
+
+1. **The worker never blocks on "work" while its transport is blind.**
+   `WorkerClient` runs a dedicated socket-reader thread. While a chunk is
+   being hashed, the main thread is inside its thread pool, not on the socket —
+   so only this reader can learn the run is over.
+2. **The coordinator actively tells everyone, not just the next asker.**
+   As soon as the found result is verified, `finishRun()` calls
+   `CoordinatorServer.broadcastAbort()`, which pushes an `ABORT` to every
+   connected worker (writes are serialized per connection, so pushes never
+   interleave with normal responses). The subsequent server `close()` severs
+   the sockets — a worker that misses the push still sees an EOF, which the
+   reader thread treats the same as `ABORT`.
+3. **Cancellation is cooperative and per-iteration.** On `ABORT`/EOF the
+   reader thread sets the flag consumed by the hash loop
+   (`HashCracker.searchRange` checks it every candidate). All thread-pool
+   tasks stop after their current hash (microseconds), `processChunk`
+   returns, the now-pointless `CHUNK_RESULT` is skipped, and the worker
+   exits with its normal summary.
+4. **Timing evidence** is logged by both sides: the coordinator prints
+   `Target password found: …` and each worker prints
+   `Global cancellation signal (ABORT) at t+… ms` plus
+   `Total execution time: … ms`, so the gap between the two is measurable
+   directly from the logs (it is well under 1 s; see the verification numbers
+   below).
+
+Verified (single machine, 3 workers × 1 thread, `z9x2a` found mid-run on
+worker W2 while the other workers were hashing the middle of a ~1.8 s
+chunk; all times relative to the coordinator's `Target password found`):
+
+| Moment | W1 (cancelled) | W2 (found) | W3 (cancelled) |
+|---|---|---|---|
+| Cancellation signal received | +44 ms | +35 ms | +60 ms |
+| In-flight chunk stopped | +49 ms | — | +64 ms |
+| Worker finished (exit 0) | +57 ms | +97 ms | +70 ms |
 
 ## Chunk lifecycle and leases
 
@@ -346,6 +385,10 @@ Use this for local or two-laptop testing:
 - [ ] Final chunk reports `found=true`.
 - [ ] Coordinator logs `Target password found: 99999`.
 - [ ] Worker logs `Password found: 99999`.
+- [ ] Non-finding workers log `Global cancellation signal (ABORT) at t+… ms`
+      and `Cancelled chunk … dropped (run ended); exiting`.
+- [ ] Every worker's `Worker finished.` appears within 1 s of the
+      coordinator's `Target password found` line (timestamps in the logs).
 
 ## Code review findings
 

@@ -60,6 +60,12 @@ public class ClientHandler implements Runnable {
      *  "searched vs. total" line. */
     private final long totalCandidates;
 
+    /** Line reader on the worker connection; created in {@link #run()}. */
+    private BufferedReader reader;
+    /** Line writer on the worker connection; created in {@link #run()}.
+     *  Also used by the terminal ABORT broadcast (see {@link #pushAbort}). */
+    private BufferedWriter writer;
+
     /** Set once the worker registers on this connection; null until then. */
     private String workerId;
     /** Raw target SHA-256 bytes; used to verify a reported password. */
@@ -131,31 +137,32 @@ public class ClientHandler implements Runnable {
     public void run() {
         String clientAddress = socket.getRemoteSocketAddress().toString();
 
-        try (
-                socket;
-                BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(
-                                socket.getInputStream(),
-                                StandardCharsets.UTF_8
-                        )
-                );
-                BufferedWriter writer = new BufferedWriter(
-                        new OutputStreamWriter(
-                                socket.getOutputStream(),
-                                StandardCharsets.UTF_8
-                        )
-                )
-        ) {
+        // Reader/writer are fields (not locals) so the terminal ABORT
+        // broadcast can write on them while this read loop is running;
+        // they are always closed by the finally below.
+        try {
+            this.reader = new BufferedReader(
+                    new InputStreamReader(
+                            socket.getInputStream(),
+                            StandardCharsets.UTF_8
+                    )
+            );
+            this.writer = new BufferedWriter(
+                    new OutputStreamWriter(
+                            socket.getOutputStream(),
+                            StandardCharsets.UTF_8
+                    )
+            );
             String line;
             while ((line = reader.readLine()) != null) {
                 try {
                     Message message = Message.fromJson(line);
                     System.out.printf("[%s] Received: %s | Request ID: %s%n", clientAddress, message.getType(), message.getRequestId());
-                    handleMessage(message, writer);
+                    handleMessage(message);
                 } catch (IllegalArgumentException e) {
                     System.err.printf("[%s] Invalid message: %s%n", clientAddress, e.getMessage());
                     try {
-                        sendError(writer, "unknown", "Invalid message: " + e.getMessage());
+                        sendError("unknown", "Invalid message: " + e.getMessage());
                     } catch (IOException sendError) {
                         // The connection is already broken; stop reading.
                         break;
@@ -165,11 +172,36 @@ public class ClientHandler implements Runnable {
         } catch (IOException e) {
             System.err.printf("[%s] Connection error: %s%n", clientAddress, e.getMessage());
         } finally {
+            // Always release the connection's I/O, even on errors.
+            try {
+                if (reader != null) {
+                    reader.close();
+                }
+            } catch (IOException ignored) {
+                // closing may fail on a severed socket; nothing to do
+            }
+            try {
+                if (writer != null) {
+                    writer.close();
+                }
+            } catch (IOException ignored) {
+                // same as above
+            }
+            // The socket itself is no longer auto-closed (the old
+            // try-with-resources used to do it); release it explicitly.
+            try {
+                if (!socket.isClosed()) {
+                    socket.close();
+                }
+            } catch (IOException ignored) {
+                // best effort
+            }
             if (workerId != null) {
                 workerRegistry.remove(workerId);
                 System.out.printf("[%s] Worker unregistered: %s%n", clientAddress, workerId);
             }
             activeConnections.remove(socket);
+            server.unregisterHandler(this);
             System.out.printf("[%s] Disconnected%n", clientAddress);
         }
     }
@@ -179,19 +211,19 @@ public class ClientHandler implements Runnable {
      * Unknown types are answered with an ERROR so the worker can react
      * instead of hanging.
      */
-    private void handleMessage(Message message, BufferedWriter writer) throws IOException {
+    private void handleMessage(Message message) throws IOException {
         switch (message.getType()) {
             case REGISTER:
-                handleRegister(message, writer);
+                handleRegister(message);
                 break;
             case REQUEST_CHUNK:
-                handleChunkRequest(message, writer);
+                handleChunkRequest(message);
                 break;
             case CHUNK_RESULT:
-                handleChunkResult(message, writer);
+                handleChunkResult(message);
                 break;
             default:
-                sendError(writer, message.getRequestId(), "Unsupported message type: " + message.getType());
+                sendError(message.getRequestId(), "Unsupported message type: " + message.getType());
         }
     }
 
@@ -204,10 +236,10 @@ public class ClientHandler implements Runnable {
      * One connection = one worker: a second REGISTER on the same
      * connection is rejected.
      */
-    private void handleRegister(Message message, BufferedWriter writer) throws IOException {
+    private void handleRegister(Message message) throws IOException {
         // A connection may only register a single worker.
         if (workerId != null) {
-            sendError(writer, message.getRequestId(), "Worker is already registered");
+            sendError(message.getRequestId(), "Worker is already registered");
             return;
         }
 
@@ -216,7 +248,7 @@ public class ClientHandler implements Runnable {
         if (payload == null
                 || !payload.hasNonNull("hostname")
                 || !payload.hasNonNull("threadCount")) {
-            sendError(writer, message.getRequestId(), "REGISTER requires hostname and threadCount");
+            sendError(message.getRequestId(), "REGISTER requires hostname and threadCount");
             return;
         }
 
@@ -224,7 +256,7 @@ public class ClientHandler implements Runnable {
 
         if (!threadCountNode.isIntegralNumber()
                 || !threadCountNode.canConvertToInt()) {
-            sendError(writer, message.getRequestId(), "threadCount must be an integer");
+            sendError(message.getRequestId(), "threadCount must be an integer");
             return;
         }
 
@@ -247,12 +279,12 @@ public class ClientHandler implements Runnable {
             responsePayload.put("charset", charset);
             responsePayload.put("passwordLength", passwordLength);
 
-            sendMessage(writer, MessageType.REGISTER_ACK, message.getRequestId(), responsePayload);
+            sendMessage(MessageType.REGISTER_ACK, message.getRequestId(), responsePayload);
 
             System.out.printf("[Coordinator] Registered worker: %s (%s), threads: %d%n", workerId, hostname, threadCount);
 
         } catch (IllegalArgumentException e) {
-            sendError(writer, message.getRequestId(), e.getMessage());
+            sendError(message.getRequestId(), e.getMessage());
         }
     }
 
@@ -269,9 +301,9 @@ public class ClientHandler implements Runnable {
      * lock; the actual socket write happens after the lock is released
      * so a slow consumer can never block every other worker.
      */
-    private void handleChunkRequest(Message message, BufferedWriter writer) throws IOException {
+    private void handleChunkRequest(Message message) throws IOException {
         if (workerId == null) {
-            sendError(writer, message.getRequestId(), "Worker must register before requesting chunks");
+            sendError(message.getRequestId(), "Worker must register before requesting chunks");
             return;
         }
 
@@ -342,7 +374,7 @@ public class ClientHandler implements Runnable {
             finishRunIfFirst(RunOutcome.NOT_FOUND);
         }
 
-        sendMessage(writer, responseType, message.getRequestId(), responsePayload);
+        sendMessage(responseType, message.getRequestId(), responsePayload);
 
         if (assignmentLog != null) {
             System.out.println(assignmentLog);
@@ -366,12 +398,9 @@ public class ClientHandler implements Runnable {
      * when the chunk has already been requeued/reassigned (stale worker):
      * status, worker and generation must all match.
      */
-    private void handleChunkResult(
-            Message message,
-            BufferedWriter writer
-    ) throws IOException {
+    private void handleChunkResult(Message message) throws IOException {
         if (workerId == null) {
-            sendError(writer, message.getRequestId(), "Worker must register before submitting results");
+            sendError(message.getRequestId(), "Worker must register before submitting results");
             return;
         }
 
@@ -386,7 +415,7 @@ public class ClientHandler implements Runnable {
             responsePayload.put("found", false);
             responsePayload.put("passwordRecorded", false);
             responsePayload.put("message", "Run already finished; result ignored");
-            sendMessage(writer, MessageType.RESULT_ACK, message.getRequestId(), responsePayload);
+            sendMessage(MessageType.RESULT_ACK, message.getRequestId(), responsePayload);
             return;
         }
 
@@ -400,13 +429,13 @@ public class ClientHandler implements Runnable {
                 || !payload.hasNonNull("generation")
                 || !payload.hasNonNull("found")) {
 
-            sendError(writer, message.getRequestId(), "CHUNK_RESULT requires workerId, chunkId, generation and found");
+            sendError(message.getRequestId(), "CHUNK_RESULT requires workerId, chunkId, generation and found");
             return;
         }
 
         // A connection may only report results for its own worker.
         if (!workerId.equals(payload.get("workerId").asText())) {
-            sendError(writer, message.getRequestId(), "Worker ID does not match this connection");
+            sendError(message.getRequestId(), "Worker ID does not match this connection");
             return;
         }
 
@@ -422,7 +451,7 @@ public class ClientHandler implements Runnable {
                 || !generationNode.canConvertToLong()
                 || !foundNode.isBoolean()) {
 
-            sendError(writer, message.getRequestId(), "Invalid CHUNK_RESULT field types");
+            sendError(message.getRequestId(), "Invalid CHUNK_RESULT field types");
             return;
         }
 
@@ -438,7 +467,7 @@ public class ClientHandler implements Runnable {
                     || !payload.get("password").isTextual()
                     || payload.get("password").asText().isBlank()) {
 
-                sendError(writer, message.getRequestId(), "Password is required when found is true");
+                sendError(message.getRequestId(), "Password is required when found is true");
                 return;
             }
 
@@ -449,7 +478,7 @@ public class ClientHandler implements Runnable {
         // independently hash the candidate. This protects against a buggy
         // or malicious worker claiming a win.
         if (found && !HashingService.matches(password, targetHash)) {
-            sendError(writer, message.getRequestId(), "Reported password does not match target SHA-256 hash");
+            sendError(message.getRequestId(), "Reported password does not match target SHA-256 hash");
             return;
         }
 
@@ -488,7 +517,6 @@ public class ClientHandler implements Runnable {
             responsePayload.put("passwordRecorded", passwordRecorded);
 
             sendMessage(
-                    writer,
                     MessageType.RESULT_ACK,
                     message.getRequestId(),
                     responsePayload
@@ -499,7 +527,6 @@ public class ClientHandler implements Runnable {
             // the parameters were inconsistent. Report the reason so the
             // worker can stop and not spin on retries.
             sendError(
-                    writer,
                     message.getRequestId(),
                     "Chunk result rejected: " + e.getMessage()
             );
@@ -552,6 +579,17 @@ public class ClientHandler implements Runnable {
         // Freeze the chunk queue so nothing new is assigned or requeued.
         int cancelled = chunkManager.cancelAll();
 
+        // Global cancellation with the target found,
+        // push an explicit ABORT to every live worker NOW, so any worker
+        // blocked mid-chunk wakes up and stops within one hash iteration
+        // instead of finishing its current chunk. The pushes are tiny
+        // non-blocking writes, so this is safe to do from a client-pool
+        // thread (they synchronize on their own writers). The socket
+        // severing below is the safety net for a push that races.
+        if (outcome.found()) {
+            server.broadcastAbort("Target password has been found");
+        }
+
         // ---- Run summary (the "terminal state" of the run) ----
         System.out.println();
         System.out.println("=========================================");
@@ -596,16 +634,53 @@ public class ClientHandler implements Runnable {
         }, "coordinator-shutdown").start();
     }
 
+    /**
+     * Pushes a coordinator-issued ABORT to this worker without waiting
+     * for the worker to ask for work first (PDF Requirement 3).
+     *
+     * Called from {@link CoordinatorServer#broadcastAbort}, which runs on
+     * another handler thread (the one that finished the run); this
+     * handler's read loop keeps running in parallel. The write is
+     * synchronized on the handler, so pushes and this handler's normal
+     * replies never interleave mid-line. Failures are harmless: the
+     * server's {@code close()} severs the socket right after, and the
+     * worker's reader treats an EOF as a cancellation signal as well.
+     */
+    public void pushAbort(Message abort) {
+        // writer is null if this handler never started (or already
+        // finished): the worker is not actually connected either way,
+        // so there is nothing to push.
+        if (writer == null) {
+            return;
+        }
+        try {
+            sendMessage(
+                    abort.getType(),
+                    abort.getRequestId(),
+                    (ObjectNode) abort.getPayload()
+            );
+        } catch (IOException e) {
+            // Connection already gone; close() is the worker's escape hatch.
+        }
+    }
+
     /** Sends an ERROR response with the given message, echoing the request id. */
-    private void sendError(BufferedWriter writer, String requestId, String errorMessage) throws IOException {
+    private void sendError(String requestId, String errorMessage) throws IOException {
         ObjectNode payload = MAPPER.createObjectNode();
         payload.put("message", errorMessage);
 
-        sendMessage(writer, MessageType.ERROR, requestId, payload);
+        sendMessage(MessageType.ERROR, requestId, payload);
     }
 
-    /** Writes one newline-delimited JSON protocol message to the worker. */
-    private void sendMessage(BufferedWriter writer, MessageType type, String requestId, ObjectNode payload) throws IOException {
+    /**
+     * Writes one newline-delimited JSON protocol message to the worker.
+     *
+     * Synchronized on the handler itself: the normal response path runs
+     * on this handler's thread, while the terminal ABORT broadcast
+     * ({@link #pushAbort}) writes on the same writer from another
+     * thread - they must not interleave mid-line.
+     */
+    private synchronized void sendMessage(MessageType type, String requestId, ObjectNode payload) throws IOException {
         Message response = new Message(type, requestId, payload);
         writer.write(response.toJson());
         writer.newLine();

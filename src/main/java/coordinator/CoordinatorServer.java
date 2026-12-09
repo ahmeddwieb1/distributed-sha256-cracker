@@ -2,12 +2,16 @@
 package coordinator;
 
 import common.Config;
+import common.Message;
+import common.MessageType;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,6 +42,8 @@ public class CoordinatorServer implements AutoCloseable {
     private final ExecutorService clientPool;
     /** Live worker sockets; closed in bulk on shutdown to unblock readers. */
     private final Set<Socket> activeConnections = ConcurrentHashMap.newKeySet();
+    /** Live client handlers; the global-cancellation ABORT is broadcast to all of them. */
+    private final Set<ClientHandler> activeHandlers = ConcurrentHashMap.newKeySet();
     /** Makes close() idempotent (safe from the shutdown hook too). */
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final CoordinatorState coordinatorState;
@@ -54,6 +60,9 @@ public class CoordinatorServer implements AutoCloseable {
     private final long totalCandidates;
     /** Run keyspace: charset + length; sent to workers in REGISTER_ACK. */
     private final Config config;
+
+    /** Maps the one-shot broadcast ABORT message to JSON lines. */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** Accept-loop flag; cleared by close() to end start(). */
     private volatile boolean running;
@@ -128,25 +137,28 @@ public class CoordinatorServer implements AutoCloseable {
                 // Track the socket so close() can unblock its handler.
                 activeConnections.add(clientSocket);
 
+                ClientHandler handler = new ClientHandler(
+                        clientSocket,
+                        activeConnections,
+                        chunkManager,
+                        workerRegistry,
+                        coordinatorState,
+                        leaseDuration,
+                        targetHash,
+                        this,
+                        runStats,
+                        startWallTimeNs,
+                        totalCandidates,
+                        config.getCharset(),
+                        config.getLength()
+                );
+                // Track the handler so the global-cancellation ABORT can be
+                // broadcast to every live worker (removed in its finally).
+                activeHandlers.add(handler);
                 try {
-                    clientPool.execute(
-                            new ClientHandler(
-                                    clientSocket,
-                                    activeConnections,
-                                    chunkManager,
-                                    workerRegistry,
-                                    coordinatorState,
-                                    leaseDuration,
-                                    targetHash,
-                                    this,
-                                    runStats,
-                                    startWallTimeNs,
-                                    totalCandidates,
-                                    config.getCharset(),
-                                    config.getLength()
-                            )
-                    );
+                    clientPool.execute(handler);
                 } catch (RejectedExecutionException e) {
+                    activeHandlers.remove(handler);
                     activeConnections.remove(clientSocket);
                     clientSocket.close();
                     if (running) {
@@ -212,8 +224,33 @@ public class CoordinatorServer implements AutoCloseable {
         awaitTermination(clientPool, "Client pool");
 
         activeConnections.clear();
+        activeHandlers.clear();
 
         System.out.println("[Coordinator] Shutdown complete.");
+    }
+
+    /**
+     * Pushes an explicit ABORT to every live worker connection (PDF
+     * Requirement 3, low-latency global cancellation).
+     *
+     * The handler's socket write is synchronized on its own writer, so a
+     * handler that is mid-send of a normal response simply yields and
+     * this push lands right after. Workers that are blocked in a receive
+     * wake up immediately and stop their in-flight chunk within one hash
+     * iteration; the later {@link #close()} that severs the sockets is
+     * the safety net in case a push races a disconnected peer.
+     */
+    void broadcastAbort(String reason) {
+        Message abort = new Message(MessageType.ABORT, UUID.randomUUID().toString(),
+                MAPPER.createObjectNode().put("message", reason));
+        for (ClientHandler handler : activeHandlers) {
+            handler.pushAbort(abort);
+        }
+    }
+
+    /** Removes a handler whose connection has ended (called from its finally). */
+    void unregisterHandler(ClientHandler handler) {
+        activeHandlers.remove(handler);
     }
 
     /**

@@ -18,28 +18,60 @@ import java.net.Socket;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Thin TCP/JSON-line transport used by the worker to talk to the
  * coordinator. One message per line, serialized with
  * {@link Message#toJson()}.
  *
- * send()/receive() are synchronized: the worker speaks strictly
- * request-then-response, so both directions share the one socket and
- * must never interleave.
+ * Receiving is handled by a <b>dedicated reader thread</b> that blocks
+ * on the socket and feeds an inbox queue; {@link #receive()} (called
+ * from the main working thread) just drains the inbox. That design is
+ * what makes global cancellation cheap (PDF Requirement 3): the moment
+ * the reader sees an ABORT or the coordinator closing the connection,
+ * it can invoke the cancellation hook and unblock the main thread even
+ * while a chunk is still being hashed.
+ *
+ * send() is synchronized: the worker speaks strictly request-then-
+ * response, so outgoing lines never interleave with each other.
  */
 public class WorkerClient implements AutoCloseable {
 
     /** Give up on the initial TCP connection after 5 s. */
     private static final int CONNECT_TIMEOUT_MS = 5_000;
-    /** Max time to wait for a single coordinator reply before giving up. */
-    private static final int READ_TIMEOUT_MS = 120_000;
+    /** Max time the main thread waits for the next coordinator reply. */
+    private static final int READ_TIMEOUT_MS = 15_000;
+
+    /** Sentinel placed in the inbox when the coordinator closed the
+     *  connection (as opposed to an explicit ABORT message). */
+    private static final Message POISON = new Message(
+            MessageType.ABORT,
+            "run-ended",
+            JsonNodeFactory.instance.objectNode());
 
     private final Socket socket;
     /** Line reader over the socket; null on EOF (connection closed). */
     private final BufferedReader reader;
     /** Line writer over the socket. */
     private final BufferedWriter writer;
+
+    /** Coordinator replies, delivered by the reader thread. */
+    private final BlockingQueue<Message> inbox = new LinkedBlockingQueue<>();
+
+    /** Set by the reader thread as soon as the connection ends remotely
+     *  (ABORT or EOF); checked by main to skip now-pointless steps
+     *  (e.g. reporting the result of a cancelled chunk). */
+    private volatile boolean runEnded;
+    /** Invoked on ABORT/EOF so the in-flight chunk is cancelled locally. */
+    private volatile Runnable cancellationHook;
+    /** The socket's dedicated reader thread (daemon, ends with the JVM). */
+    private Thread readerThread;
+    /** Run start reference (ns at construction) for the cancellation log line. */
+    private final long startNano = System.nanoTime();
 
     /**
      * Connects to the coordinator and prepares the buffered I/O pair.
@@ -59,7 +91,6 @@ public class WorkerClient implements AutoCloseable {
             }
             throw e;
         }
-        socket.setSoTimeout(READ_TIMEOUT_MS);
         this.socket = socket;
 
         this.reader = new BufferedReader(
@@ -77,6 +108,94 @@ public class WorkerClient implements AutoCloseable {
         System.out.println("Connected to Coordinator: " + host + ":" + port);
     }
 
+    /**
+     * Starts the dedicated socket-reader thread. Must be called before
+     * the first {@code send()}; it runs until the connection ends.
+     */
+    public void start() {
+        this.readerThread = new Thread(this::readLoop, "worker-socket-reader");
+        readerThread.setDaemon(true);
+        readerThread.start();
+    }
+
+    /**
+     * Installs the hook the reader thread invokes the moment the run
+     * ends remotely (typically {@code worker::cancelCurrentChunk}).
+     *
+     * @param cancellationHook called on ABORT/EOF to stop the in-flight chunk
+     */
+    public void setCancellationHook(Runnable cancellationHook) {
+        this.cancellationHook = cancellationHook;
+    }
+
+    /**
+     * The reader thread's loop: one line per message. Normal responses
+     * go to the inbox. An explicit ABORT - or any connection end (EOF /
+     * I/O error, i.e. the coordinator shutting down) - triggers the
+     * cancellation hook and unblocks the main thread via the poison /
+     * the ABORT message itself.
+     */
+    private void readLoop() {
+        try {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                Message message;
+                try {
+                    message = Message.fromJson(line);
+                } catch (IllegalArgumentException e) {
+                    System.err.println("Malformed coordinator message: " + e.getMessage());
+                    continue;
+                }
+                if (message.getType() == MessageType.ABORT) {
+                    long elapsedMs = (System.nanoTime() - startNano) / 1_000_000;
+                    System.out.printf(
+                            "Global cancellation signal (ABORT) at t+%d ms | %s%n",
+                            elapsedMs, message.getPayload());
+                    onRemoteEnd();
+                    deliver(message);
+                } else {
+                    deliver(message);
+                }
+            }
+            // readLine returned null: the coordinator closed the connection.
+            onConnectionEnd("coordinator closed the connection");
+        } catch (IOException e) {
+            onConnectionEnd("coordinator closed the connection: " + e.getMessage());
+        }
+    }
+
+    /** Marks the run as over and cancels the in-flight chunk (if any). */
+    private void onRemoteEnd() {
+        runEnded = true;
+        Runnable hook = cancellationHook;
+        if (hook != null) {
+            hook.run();
+        }
+    }
+
+    /**
+     * Hands a decoded message to the inbox. Unbounded queue, so the
+     * offer cannot block and the reader thread stays responsive.
+     */
+    private void deliver(Message message) {
+        inbox.offer(message);
+    }
+
+    /** EOF / I/O error path: same as ABORT, but no message to deliver. */
+    private void onConnectionEnd(String reason) {
+        onRemoteEnd();
+        System.out.println("Coordinator connection ended: " + reason);
+        inbox.offer(POISON);
+    }
+
+    /**
+     * Run-termination flag: set once the coordinator ends the run
+     * (pushed ABORT or connection close) while we are working.
+     */
+    public boolean isRunEnded() {
+        return runEnded;
+    }
+
     /** Writes one protocol message as a JSON line and flushes. */
     public synchronized void send(Message message) throws IOException {
         String json = message.toJson();
@@ -87,24 +206,37 @@ public class WorkerClient implements AutoCloseable {
     }
 
     /**
-     * Blocks until the next protocol message arrives.
+     * Blocks (with a timeout) for the next coordinator reply delivered
+     * by the reader thread.
      *
-     * @return the message, or null when the coordinator closed the connection
+     * @return the message, or null when the run ended on the
+     *         coordinator's side (ABORT or connection closed)
+     * @throws TimeoutException if no reply arrived within READ_TIMEOUT_MS
      */
-    public synchronized Message receive() throws IOException {
-        String line = reader.readLine();
-
-        if (line == null) {
-            return null;
+    public Message receive() throws TimeoutException {
+        try {
+            Message message = inbox.poll(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (message == null || message == POISON) {
+                return null;
+            }
+            return message;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Worker interrupted while waiting for coordinator", e);
         }
-        return Message.fromJson(line);
     }
 
-    /** Closes the socket; any blocked reader then sees EOF/exception. */
+    /** Closes the socket; the reader thread then sees EOF and ends. */
     @Override
     public void close() throws IOException {
         socket.close();
         System.out.println("Disconnected from Coordinator.");
+    }
+
+    /** Milliseconds elapsed since {@code startNs}; used by the run logs that
+     *  feed the report's cancellation-timing evidence. */
+    private static long nowMs(long startNs) {
+        return (System.nanoTime() - startNs) / 1_000_000;
     }
 
     /** Best-effort hostname reported in REGISTER (device identification). */
@@ -130,6 +262,11 @@ public class WorkerClient implements AutoCloseable {
      * Protocol flow: REGISTER -> { REQUEST_CHUNK ->
      * CHUNK_ASSIGNMENT|WAIT|ABORT|DONE }* -> exit when the coordinator
      * says DONE/ABORT, the connection closes, or the password is found.
+     *
+     * Global cancellation (PDF Requirement 3): the reader thread
+     * watches the connection; on ABORT/EOF it cancels the in-flight
+     * chunk, and the main thread detects that on its next step, skips
+     * further protocol work, and exits cleanly - well within 1 second.
      */
     public static void main(String[] args) throws Exception {
         long startNs = System.nanoTime();
@@ -151,6 +288,11 @@ public class WorkerClient implements AutoCloseable {
         var factory = JsonNodeFactory.instance;
 
         try (WorkerClient client = new WorkerClient(host, port)) {
+
+            // Dedicated reader thread: unblocks us the instant the
+            // coordinator pushes ABORT or drops the connection.
+            client.start();
+
             // ---------------- REGISTER ----------------
 
             String regReqId = UUID.randomUUID().toString();
@@ -194,6 +336,8 @@ public class WorkerClient implements AutoCloseable {
 
             // One Worker instance reuses its thread pool across chunks.
             Worker worker = new Worker(workerId, threadCount);
+            // The reader thread cancels the in-flight chunk on ABORT/EOF.
+            client.setCancellationHook(worker::cancelCurrentChunk);
 
             long totalChunksProcessed = 0;
 
@@ -208,10 +352,17 @@ public class WorkerClient implements AutoCloseable {
 
                     client.send(new Message(MessageType.REQUEST_CHUNK, requestId, requestPayload));
 
-                    Message response = client.receive();
+                    Message response;
+                    try {
+                        response = client.receive();
+                    } catch (TimeoutException e) {
+                        System.err.println("No reply from coordinator for " + READ_TIMEOUT_MS + " ms; exiting.");
+                        break;
+                    }
 
                     if (response == null) {
-                        System.out.println("Coordinator disconnected.");
+                        // ABORT or closed connection: the run ended remotely.
+                        System.out.printf("Stopping: run ended on the coordinator side (t+%d ms)%n", nowMs(startNs));
                         break;
                     }
 
@@ -251,11 +402,21 @@ public class WorkerClient implements AutoCloseable {
 
                             // Fan the range out over the local thread pool;
                             // returns the password if this chunk contains it.
+                            // If the run got cancelled mid-chunk (ABORT/EOF),
+                            // the threads stop within one hash iteration and
+                            // this returns null almost immediately.
                             String foundPassword = worker.processChunk(chunk, generator, targetHash);
 
                             long elapsedMs = (System.nanoTime() - chunkStartNs) / 1_000_000;
 
                             System.out.printf("Chunk %d processed in %d ms | found=%b%n", chunkId, elapsedMs, foundPassword != null);
+
+                            // The run ended while we were hashing: do not send
+                            // the now-meaningless CHUNK_RESULT, just exit cleanly.
+                            if (client.isRunEnded()) {
+                                System.out.printf("Cancelled chunk %d dropped (run ended); exiting (t+%d ms)%n", chunkId, nowMs(startNs));
+                                break;
+                            }
 
                             // ---- Report the result back to the coordinator ----
                             // workerId + chunkId + generation tie the result
@@ -278,7 +439,8 @@ public class WorkerClient implements AutoCloseable {
                             Message resultAck = client.receive();
 
                             if (resultAck == null) {
-                                throw new IllegalStateException("Connection closed before RESULT_ACK");
+                                System.out.println("Run ended while reporting a result; exiting.");
+                                break;
                             }
                             if (resultAck.getType() != MessageType.RESULT_ACK) {
                                 throw new IllegalStateException("Chunk result rejected: " + resultAck.getPayload());
@@ -297,18 +459,20 @@ public class WorkerClient implements AutoCloseable {
                     // DONE or ABORT
                     break;
                 }
+            } catch (IOException e) {
+                // Connection dropped mid-protocol (e.g. coordinator gone):
+                // exit cleanly; the worker has nothing more to do.
+                System.out.println("Coordinator connection lost: " + e.getMessage());
             } finally {
                 // Always hand the local thread pool back, even on errors.
                 worker.close();
             }
 
-            long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
-
             // Per-worker end-of-run summary (feeds the report's benchmarks).
             System.out.println("--------------------------------");
             System.out.println("Worker finished.");
             System.out.println("Chunks processed: " + totalChunksProcessed);
-            System.out.println("Total execution time: " + elapsedMs + " ms");
+            System.out.printf("Total execution time: %d ms%n", nowMs(startNs));
         }
     }
 
