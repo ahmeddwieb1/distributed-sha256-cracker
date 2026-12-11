@@ -60,23 +60,8 @@ public final class PasswordGenerator {
         return new String(password);
     }
 
-    /** Charset size N. */
-    public int getCharsetSize() {
-        return charsetSize;
-    }
-
-    /** Password length L. */
-    public int getLength() {
-        return length;
-    }
-
     /** Keyspace size N^L. */
     public long getTotalCombinations() {
         return totalCombinations;
-    }
-
-    /** The charset this generator builds candidates from. */
-    public String getCharset() {
-        return charset;
     }
 }

@@ -26,10 +26,6 @@ public class RunStats {
                 .sum();
     }
 
-    public int workerCount() {
-        return perWorker.size();
-    }
-
     public ConcurrentMap<String, WorkerStats> snapshot() {
         return new ConcurrentHashMap<>(perWorker);
     }

@@ -40,10 +40,6 @@ public class WorkerRegistry {
         return workers.remove(workerId) != null;
     }
 
-    public int getWorkerCount() {
-        return workers.size();
-    }
-
     /** Snapshot of all currently registered workers (for scheduler sweeps). */
     public java.util.List<WorkerInfo> snapshot() {
         return new java.util.ArrayList<>(workers.values());

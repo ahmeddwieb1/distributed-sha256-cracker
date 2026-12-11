@@ -87,7 +87,9 @@ public class CoordinatorServer implements AutoCloseable {
      *               worker on registration and used for the final summary
      * @throws IOException if the port cannot be bound
      */
-    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry, CoordinatorState coordinatorState, long leaseDuration, byte[] targetHash, Config config) throws IOException {
+    public CoordinatorServer(int port, ChunkManager chunkManager, WorkerRegistry workerRegistry,
+                             CoordinatorState coordinatorState, long leaseDuration, byte[] targetHash, Config config)
+            throws IOException {
         this.chunkManager = Objects.requireNonNull(chunkManager, "ChunkManager is required");
         this.workerRegistry = Objects.requireNonNull(workerRegistry, "WorkerRegistry is required");
         this.coordinatorState = Objects.requireNonNull(coordinatorState, "coordinatorState is required");
@@ -173,20 +175,8 @@ public class CoordinatorServer implements AutoCloseable {
                 // Track the socket so close() can unblock its handler.
                 activeConnections.add(clientSocket);
 
-                ClientHandler handler = new ClientHandler(
-                        clientSocket,
-                        activeConnections,
-                        chunkManager,
-                        workerRegistry,
-                        coordinatorState,
-                        leaseDuration,
-                        targetHash,
-                        this,
-                        runStats,
-                        startWallTimeNs,
-                        totalCandidates,
-                        config.getCharset(),
-                        config.getLength()
+                ClientHandler handler = new ClientHandler(clientSocket, activeConnections, chunkManager, workerRegistry, coordinatorState, leaseDuration,
+                        targetHash, this, runStats, startWallTimeNs, totalCandidates, config.getCharset(), config.getLength()
                 );
                 // Track the handler so the global-cancellation ABORT can be
                 // broadcast to every live worker (removed in its finally).
@@ -355,10 +345,8 @@ public class CoordinatorServer implements AutoCloseable {
             }
             // Heartbeat stopped: log once, then reclaim the exact range
             // it was holding. (Requeue details are logged by ChunkManager.)
-            if (info.flagDead()) {
-                System.out.printf(
-                        "[Coordinator] Worker %s (%s) declared dead: no heartbeat for %d ms%n",
-                        info.getWorkerId(), info.getHostname(), sinceMs);
+            if (info.isWorkerDead()) {
+                System.out.printf("[Coordinator] Worker %s (%s) declared dead: no heartbeat for %d ms%n", info.getWorkerId(), info.getHostname(), sinceMs);
             }
             chunkManager.requeueWorkerChunks(info.getWorkerId());
         }

@@ -23,24 +23,21 @@ public class WorkerInfo {
     volatile long lastHeartbeatMs;
     /** Chunk the worker is hashing right now, per its latest HEARTBEAT (-1 = idle). */
     volatile long activeChunkId;
-    /** Lease generation of the worker's current chunk (per its HEARTBEAT). */
-    volatile long activeGeneration;
 
     /** The scheduler already reported this worker as dead; cleared again
      *  by {@link #touch} if heartbeats resume. */
     volatile boolean deadFlagged;
 
     /** Liveness mark from a received HEARTBEAT. */
-    public void touch(long nowMs, long activeChunkId, long activeGeneration) {
+    public void touch(long nowMs, long activeChunkId) {
         this.lastHeartbeatMs = nowMs;
         this.activeChunkId = activeChunkId;
-        this.activeGeneration = activeGeneration;
         this.deadFlagged = false;
     }
 
     /** Marks the worker dead (heartbeat silence exceeded); returns true
      *  only on the transition, so the log line prints once. */
-    public boolean flagDead() {
+    public boolean isWorkerDead() {
         if (deadFlagged) {
             return false;
         }
@@ -60,47 +57,26 @@ public class WorkerInfo {
         this.registeredAtMs = System.currentTimeMillis();
         this.lastHeartbeatMs = System.currentTimeMillis();
         this.activeChunkId = -1;
-        this.activeGeneration = 0;
     }
 
     public String getWorkerId() {
         return workerId;
     }
 
-    public void setWorkerId(String workerId) {
-        this.workerId = workerId;
-    }
-
     public String getHostname() {
         return hostname;
-    }
-
-    public void setHostname(String hostname) {
-        this.hostname = hostname;
     }
 
     public String getDeviceType() {
         return deviceType;
     }
 
-    public void setDeviceType(String deviceType) {
-        this.deviceType = deviceType;
-    }
-
     public int getThreadCount() {
         return threadCount;
     }
 
-    public void setThreadCount(int threadCount) {
-        this.threadCount = threadCount;
-    }
-
     public String getRemoteAddress() {
         return remoteAddress;
-    }
-
-    public void setRemoteAddress(String remoteAddress) {
-        this.remoteAddress = remoteAddress;
     }
 
     public long getRegisteredAtMs() {
@@ -114,9 +90,4 @@ public class WorkerInfo {
     public long getActiveChunkId() {
         return activeChunkId;
     }
-
-    public long getActiveGeneration() {
-        return activeGeneration;
-    }
-
 }

@@ -5,8 +5,6 @@ import hashing.PasswordGenerator;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static hashing.HashingService.DIGEST;
-
 /**
  * The inner hash loop of the worker: brute-forces one slice of the
  * candidate index space and reports the first password whose SHA-256

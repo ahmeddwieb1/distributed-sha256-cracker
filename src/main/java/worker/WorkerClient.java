@@ -321,7 +321,7 @@ public class WorkerClient implements AutoCloseable {
     /**
      * Worker entry point.
      *
-     * Usage: {@code java worker.WorkerClient <host> [port] [threads] [device-label]}
+     * Usage: {@code java worker.WorkerClient <host> [port] [threads] [device-label] [mobile]}
      *
      * The worker carries NO per-run data: the target hash, charset, and
      * password length L arrive from the coordinator inside the
@@ -353,6 +353,10 @@ public class WorkerClient implements AutoCloseable {
         // Device label reported to the coordinator in REGISTER (gap 8):
         // used for identification in logs and in the run summary.
         String deviceType = args.length > 3 ? args[3] : "LAPTOP";
+        // Optional mobile flag (bonus B): marks this machine as low-capability so
+        // the coordinator gives it smaller chunks. Also inferred from a PHONE/TABLET
+        // device label on the coordinator side, so the flag is a redundant safety net.
+        boolean mobile = args.length > 4 && Boolean.parseBoolean(args[4]);
         System.out.printf("Using %d hashing thread(s)%n", threadCount);
 
         var factory = JsonNodeFactory.instance;
@@ -369,7 +373,8 @@ public class WorkerClient implements AutoCloseable {
             var regPayload = factory.objectNode()
                     .put("hostname", localHostname())
                     .put("threadCount", threadCount)
-                    .put("deviceType", deviceType);
+                    .put("deviceType", deviceType)
+                    .put("mobile", mobile);
 
             client.send(new Message(MessageType.REGISTER, regReqId, regPayload));
             // Registration is either acknowledged (with our workerId) or the

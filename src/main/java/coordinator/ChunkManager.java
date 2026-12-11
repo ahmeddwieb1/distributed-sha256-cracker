@@ -27,6 +27,14 @@ public class ChunkManager {
     private final AtomicLong completedCandidates = new AtomicLong();
     /** Next chunk id to hand out. */
     private long nextChunkId = 0;
+    /** Normal chunk size this keyspace was split into (constructor input); the reference for the mobile tier below. */
+    private final long baseChunkSize;
+
+    /** Bonus B (dynamic chunk sizing): a mobile / low-capability worker
+     *  receives slices 1/N of the normal chunk size, so a slow phone
+     *  finishes its share quickly instead of holding one big range as a
+     *  straggler. The remainder of a carved chunk keeps full size. */
+    private static final int MOBILE_SHRINK_FACTOR = 5;
 
     /**
      * Splits {@code totalCombinations} into ceil(total/chunkSize)
@@ -37,6 +45,7 @@ public class ChunkManager {
         if (totalCombinations <= 0 || chunkSize <= 0) {
             throw new IllegalArgumentException("Invalid keyspace");
         }
+        this.baseChunkSize = chunkSize;
         for (long start = 0; start < totalCombinations;) {
             long end = start + Math.min(chunkSize, totalCombinations - start);
             chunks.add(new Chunk(nextChunkId++, start, end));
@@ -45,10 +54,27 @@ public class ChunkManager {
     }
 
     /**
-     * Hands out the next PENDING chunk to the worker, creating its lease.
-     * Returns null when no chunk is available right now.
+     * Bonus B (dynamic chunk sizing): worker-aware variant of
+     * {@link #assignNextAssignment}. For a {@code mobile} (low-capability)
+     * worker, the first PENDING chunk that is too big is CARVED:
+     *
+     * <ul>
+     *   <li>a small chunk of at most {@code baseChunkSize /
+     *       MOBILE_SHRINK_FACTOR} candidates is handed to the mobile worker,
+     *       covering the first part of the range,</li>
+     *   <li>the remainder of the original range is split into a fresh full-size
+     *       sibling chunk, so no part of the keyspace is lost.</li>
+     * </ul>
+     *
+     * Only PENDING chunks are resliced, so no live lease or generation is
+     * ever disturbed. Regular workers are unaffected. A chunk that is already
+     * small enough (e.g. the last, short chunk of the keyspace) is simply
+     * handed over as-is.
      */
-    public synchronized ChunkAssignment assignNextAssignment(String workerId, long leaseDuration) {
+    public synchronized ChunkAssignment assignNextAssignment(String workerId, long leaseDuration, boolean mobile) {
+        if (mobile) {
+            return assignMobileWorker(workerId, leaseDuration);
+        }
         for (Chunk chunk : chunks) {
             if (chunk.getStatus() == ChunkStatus.PENDING) {
                 ChunkLease lease = chunk.assign(workerId, leaseDuration);
@@ -60,6 +86,53 @@ public class ChunkManager {
                         lease
                 );
             }
+        }
+        return null;
+    }
+
+    /**
+     * Bonus B (dynamic chunk sizing): assignment path for a
+     * {@code mobile} (low-capability) worker. Scans for the first PENDING
+     * chunk; if it is bigger than {@code baseChunkSize / MOBILE_SHRINK_FACTOR}
+     * it is CARVED: the original chunk keeps the tail, the front becomes a
+     * fresh small chunk that is immediately leased to the mobile worker, so
+     * a slow device finishes its share quickly and the keyspace is still
+     * fully covered. A chunk already small enough is handed over as-is.
+     * If nothing is pending, falls back to normal semantics (null).
+     *
+     * Only PENDING chunks are resliced, so no live lease, generation fence,
+     * or completion count is ever disturbed.
+     */
+    private ChunkAssignment assignMobileWorker(String workerId, long leaseDuration) {
+        long mobileSize = Math.max(1L, baseChunkSize / MOBILE_SHRINK_FACTOR);
+
+        for (int i = 0; i < chunks.size(); i++) {
+            Chunk chunk = chunks.get(i);
+            if (chunk.getStatus() != ChunkStatus.PENDING) {
+                continue;
+            }
+            long start = chunk.getStart();
+            long end = chunk.getEnd();
+            long size = end - start;
+
+            if (size <= mobileSize) {
+                // Already small enough for a mobile worker: hand it over whole.
+                ChunkLease lease = chunk.assign(workerId, leaseDuration);
+                System.out.printf("[Coordinator] Chunk %d (size %d) fits mobile worker %s | generation=%d%n", chunk.getChunkId(), size, workerId, lease.getGeneration());
+                return new ChunkAssignment(chunk.getChunkId(), chunk.getStart(), chunk.getEnd(), lease);
+            }
+
+            // Carve a mobile-sized slice off the front; the original chunk
+            // keeps the (still PENDING) tail, so all candidates stay covered.
+            long sliceEnd = start + mobileSize;
+            chunk.reslice(sliceEnd, end);
+
+            Chunk mobileChunk = new Chunk(nextChunkId++, start, sliceEnd);
+            chunks.add(i, mobileChunk);
+            System.out.printf("[Coordinator] Mobile worker %s: split chunk %d -> slice [%d, %d) for worker + tail [%d, %d) stays queued%n", workerId, chunk.getChunkId(), start, sliceEnd, sliceEnd, end);
+
+            ChunkLease lease = mobileChunk.assign(workerId, leaseDuration);
+            return new ChunkAssignment(mobileChunk.getChunkId(), mobileChunk.getStart(), mobileChunk.getEnd(), lease);
         }
         return null;
     }

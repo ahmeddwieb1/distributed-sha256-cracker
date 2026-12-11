@@ -68,6 +68,11 @@ public class ClientHandler implements Runnable {
 
     /** Set once the worker registers on this connection; null until then. */
     private String workerId;
+    /** Bonus B: true when this worker declared itself low-capability
+     *  (mobile: true in REGISTER, or a PHONE/TABLET device label), so the
+     *  ChunkManager hands it smaller chunks and it does not become a
+     *  straggler. */
+    private boolean mobileWorker;
     /** Raw target SHA-256 bytes; used to verify a reported password. */
     private final byte[] targetHash;
     /** Run charset; sent to each worker in REGISTER_ACK so the worker
@@ -247,11 +252,10 @@ public class ClientHandler implements Runnable {
         JsonNode payload = message.getPayload();
 
         long chunkId = payload != null ? payload.path("chunkId").asLong(-1) : -1;
-        long generation = payload != null ? payload.path("generation").asLong(0) : 0;
 
         WorkerInfo info = workerRegistry.getWorker(workerId);
         if (info != null) {
-            info.touch(System.currentTimeMillis(), chunkId, generation);
+            info.touch(System.currentTimeMillis(), chunkId);
         }
     }
 
@@ -295,6 +299,12 @@ public class ClientHandler implements Runnable {
                 ? payload.get("deviceType").asText()
                 : "UNKNOWN";
 
+        // Bonus B: a worker marks itself mobile (low-capability) either with an
+        // explicit "mobile": true flag or with a PHONE/TABLET device label.
+        String label = deviceType.toUpperCase();
+        mobileWorker = payload.path("mobile").asBoolean(false)
+                || label.equals("PHONE") || label.equals("TABLET") || label.equals("MOBILE");
+
         try {
             WorkerInfo worker = workerRegistry.register(hostname, deviceType, threadCount, socket.getRemoteSocketAddress().toString());
 
@@ -309,7 +319,7 @@ public class ClientHandler implements Runnable {
 
             sendMessage(MessageType.REGISTER_ACK, message.getRequestId(), responsePayload);
 
-            System.out.printf("[Coordinator] Registered worker: %s (%s), threads: %d%n", workerId, hostname, threadCount);
+            System.out.printf("[Coordinator] Registered worker: %s (%s), threads: %d%s%n", workerId, hostname, threadCount, mobileWorker ? " [mobile - small chunks]" : "");
 
         } catch (IllegalArgumentException e) {
             sendError(message.getRequestId(), e.getMessage());
@@ -351,8 +361,8 @@ public class ClientHandler implements Runnable {
                 responsePayload = MAPPER.createObjectNode();
                 responsePayload.put("message", "Target password has been found");
             } else {
-                // 2. Try to assign the next available chunk.
-                ChunkAssignment assignment = chunkManager.assignNextAssignment(workerId, leaseDuration);
+                // 2. Try to assign the next available chunk (mobile workers get smaller slices, bonus B).
+                ChunkAssignment assignment = chunkManager.assignNextAssignment(workerId, leaseDuration, mobileWorker);
 
                 if (assignment == null) {
                     long completedChunks = chunkManager.getCompletedChunks();

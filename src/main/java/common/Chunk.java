@@ -10,10 +10,12 @@ package common;
 public class Chunk {
 
     private final long chunkId;
-    /** First candidate index (inclusive). */
-    private final long start;
-    /** Last candidate index (exclusive). */
-    private final long end;
+    /** First candidate index (inclusive). Non-final only so an unassigned
+     *  (PENDING) chunk can be resliced for dynamic chunk sizing - see
+     *  {@link #reslice}; it is never touched once a chunk is leased. */
+    private long start;
+    /** Last candidate index (exclusive); see {@link #start}. */
+    private long end;
 
     /** Current lifecycle state (see {@link ChunkStatus}). */
     private ChunkStatus status;
@@ -50,13 +52,6 @@ public class Chunk {
         return status;
     }
 
-    public long getGeneration() {
-        return generation;
-    }
-
-    public ChunkLease getLease() {
-        return lease;
-    }
     /**
      * Assigns this chunk to a worker (PENDING -> ASSIGNED) and creates its
      * lease. Bumps the generation fence.
@@ -67,7 +62,7 @@ public class Chunk {
         }
         generation++;
         long expiresAt = System.currentTimeMillis() + leaseDuration;
-        lease = new ChunkLease(chunkId, workerId, generation, expiresAt );
+        lease = new ChunkLease(workerId, generation, expiresAt);
         status = ChunkStatus.ASSIGNED;
         return lease;
     }
@@ -110,6 +105,24 @@ public class Chunk {
         }
         return false;
     }
+    /**
+     * Redefines the range of a NOT YET ASSIGNED chunk to a subrange of its
+     * current range (dynamic chunk sizing, bonus B): the coordinator carves
+     * a smaller slice off a PENDING chunk for a low-capability (mobile)
+     * worker. Only legal on PENDING chunks, so no live lease, generation,
+     * or stats can ever observe the resliced range.
+     */
+    public void reslice(long newStart, long newEnd) {
+        if (status != ChunkStatus.PENDING) {
+            throw new IllegalStateException("Only a PENDING chunk can be resliced");
+        }
+        if (newStart < start || newEnd > end || newEnd <= newStart) {
+            throw new IllegalArgumentException("Resliced range must be inside the current range");
+        }
+        this.start = newStart;
+        this.end = newEnd;
+    }
+
     public void cancel() {
         if (status == ChunkStatus.COMPLETED) {
             throw new IllegalStateException("Chunk already completed");

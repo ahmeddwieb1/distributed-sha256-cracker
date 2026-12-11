@@ -9,7 +9,6 @@ package common;
  */
 public class ChunkLease {
 
-    private final long chunkId;
     /** Worker that holds this lease. */
     private final String workerId;
     /** Bumped on every (re)assignment; guards against stale results. */
@@ -17,14 +16,10 @@ public class ChunkLease {
     /** Wall-clock ms after which the lease is considered expired. */
     private final long expiresAt;
 
-    public ChunkLease(long chunkId, String workerId, long generation, long expiresAt ) {
-        this.chunkId = chunkId;
+    public ChunkLease(String workerId, long generation, long expiresAt) {
         this.workerId = workerId;
         this.generation = generation;
         this.expiresAt = expiresAt;
-    }
-    public long getChunkId() {
-        return chunkId;
     }
 
     public String getWorkerId() {

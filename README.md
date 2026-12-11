@@ -25,6 +25,7 @@ fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145
 - [Run on two laptops over LAN](#run-on-two-laptops-over-lan)
 - [Configuration](#configuration)
 - [Live monitoring dashboard (bonus A)](#live-monitoring-dashboard-bonus-a)
+- [Mobile device integration (bonus B)](#mobile-device-integration-bonus-b)
 - [Protocol](#protocol)
 - [Global cancellation (≤ 1 s)](#global-cancellation--1-s)
 - [Chunk lifecycle and leases](#chunk-lifecycle-and-leases)
@@ -290,7 +291,9 @@ worker side ever needs to change.
 | `TARGET_CHUNK_COUNT` | `Main.java` | `30` | Chunk size is rounded up (ceiling), producing exactly 30 chunks |
 | `host`, `port` | `WorkerClient` args 1–2 | `127.0.0.1`, `5000` | Pass coordinator IP/port |
 | `threadCount` | `WorkerClient` arg 3 | all cores (`availableProcessors()`) | Hashing threads, e.g. `worker.WorkerClient <ip> <port> 4` |
-| `deviceType` | `WorkerClient` arg 4 | `LAPTOP` | Free-form label shown in coordinator logs + run summary (e.g. `DESKTOP`, `PHONE`) |
+| `deviceType` | `WorkerClient` arg 4 | `LAPTOP` | Free-form label shown in coordinator logs + run summary (e.g. `DESKTOP`, `PHONE`); `PHONE`/`TABLET`/`MOBILE` ⇒ treated as a mobile worker (bonus B) |
+| `mobile` | `WorkerClient` arg 5 | `false` | `true` ⇒ register as low-capability; the coordinator gives 1/5-size chunks (bonus B, dynamic chunk sizing) |
+| `MOBILE_SHRINK_FACTOR` | `coordinator/ChunkManager.java` | `5` | Mobile chunk size = normal chunk size ÷ this |
 | `LEASE_CHECK_INTERVAL_MS` | `CoordinatorServer.java` | `20` ms | Lease scheduler period |
 | `CONNECT_TIMEOUT_MS` | `worker/WorkerClient.java` | `5_000` ms | TCP connect timeout for the worker |
 | `READ_TIMEOUT_MS` | `worker/WorkerClient.java` | `15_000` ms | Cap on how long the worker waits for one coordinator reply; with the dedicated reader thread this is only a last-resort timeout (a dead coordinator also surfaces as EOF) |
@@ -339,6 +342,45 @@ browser (and the coordinator) never influences the run. If port 5001
 is already taken, the coordinator logs it and runs without the
 dashboard.
 
+## Mobile device integration (bonus B)
+
+A smartphone or tablet can join the cluster as a normal worker — it just
+runs the same jar (Termux) or reports that it is low-capability when it
+registers, and the coordinator **sizes its chunks to match**:
+
+```bash
+# on the phone (Termux) or any slow box:
+java -cp ds-cracker.jar worker.WorkerClient <coordinator-ip> 5000 2 PHONE
+java -cp ds-cracker.jar worker.WorkerClient <coordinator-ip> 5000 2 LAPTOP true   # explicit mobile flag
+```
+
+How it works:
+
+- **Detection** — a worker is treated as mobile/low-capability if its
+  REGISTER carries `"mobile": true` *or* its device label is
+  `PHONE` / `TABLET` / `MOBILE` (so the bare `PHONE` label above is
+  enough). No new message types are needed.
+- **Dynamic chunk sizing** — regular chunks are ≈ `keyspace / 100`. For a
+  mobile worker, `ChunkManager` carves the first pending chunk: the
+  mobile worker gets a slice of only 1/5 of the normal chunk size (≈2%
+  of the keyspace), while the remainder stays queued as a full-size
+  chunk for the fast workers. The phone finishes its slice quickly, asks
+  for the next one, and — because its chunks are small — it never holds
+  up the cluster as a straggler. Only never-yet-leased (PENDING) chunks
+  are resliced, so leases, generations, and fencing are untouched.
+- **Straggler safety nets already in place** — the 10 s lease and the
+  7 s heartbeat sweep still protect the run: if the phone drops Wi-Fi
+  or the OS suspends it, its slice is requeued and a laptop takes over
+  the exact same range, and a fresh REGISTER on reconnect simply gives
+  the phone a new workerId and it rejoins.
+- **Visible in the dashboard** — mobile workers show up in the bonus-A
+  table like any other device, with their own (lower) H/s.
+
+Try it: start the coordinator + one laptop worker + one `PHONE` worker on
+`aaaaa`/`z9x2a`; the coordinator log shows `Registered worker: … [mobile -
+small chunks]` and `split chunk N -> slice […] for worker + tail […] stays
+queued`, and the run still ends `FOUND` exactly once.
+
 ## Protocol
 
 Messages are newline-delimited JSON objects:
@@ -349,7 +391,7 @@ Messages are newline-delimited JSON objects:
 
 | Type | Direction | Purpose | Payload fields |
 |---|---|---|---|
-| `REGISTER` | worker → coordinator | Join the cluster | `hostname`, `threadCount`, `deviceType` |
+| `REGISTER` | worker → coordinator | Join the cluster | `hostname`, `threadCount`, `deviceType`, optional `mobile` (`true` ⇒ small chunks, bonus B; also implied by a `PHONE`/`TABLET` label) |
 | `REGISTER_ACK` | coordinator → worker | Registration accepted + run definition | `workerId`, `targetHashHex`, `charset`, `passwordLength` |
 | `REQUEST_CHUNK` | worker → coordinator | Ask for work | `workerId` |
 | `CHUNK_ASSIGNMENT` | coordinator → worker | Assign a chunk | `workerId`, `chunkId`, `start`, `end`, `generation`, `expiresAt` |
@@ -475,6 +517,10 @@ Use this for local or two-laptop testing:
 - [ ] Dashboard (bonus A): `http://127.0.0.1:5001` shows the connected
       devices with their status, per-device and aggregate H/s, and the
       keyspace %; it updates live while the run is in flight.
+- [ ] Mobile worker (bonus B): `worker.WorkerClient <ip> 5000 2 PHONE`
+      logs `Registered worker: … [mobile - small chunks]`; the coordinator
+      logs `split chunk N -> slice […] + tail […]` and the phone receives
+      a range ≈ 1/5 of a normal chunk; the run still ends `FOUND`.
 
 ## Code review findings
 

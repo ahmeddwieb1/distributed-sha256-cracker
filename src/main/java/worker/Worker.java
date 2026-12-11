@@ -176,7 +176,4 @@ public class Worker implements AutoCloseable {
         }
     }
 
-    public String getWorkerId() {
-        return workerId;
-    }
 }
