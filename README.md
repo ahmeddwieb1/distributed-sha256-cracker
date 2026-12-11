@@ -24,6 +24,7 @@ fd5f56b40a79a385708428e7b32ab996a681080a166a2206e750eb4819186145
 - [Run locally](#run-locally)
 - [Run on two laptops over LAN](#run-on-two-laptops-over-lan)
 - [Configuration](#configuration)
+- [Live monitoring dashboard (bonus A)](#live-monitoring-dashboard-bonus-a)
 - [Protocol](#protocol)
 - [Global cancellation (≤ 1 s)](#global-cancellation--1-s)
 - [Chunk lifecycle and leases](#chunk-lifecycle-and-leases)
@@ -182,6 +183,7 @@ Total combinations: 60466176
 Chunk size: 2015540
 Total chunks: 30
 Coordinator listening on port 5000
+[Coordinator] Monitoring dashboard: http://0.0.0.0:5001
 ```
 
 Terminal 2 — worker:
@@ -283,6 +285,7 @@ worker side ever needs to change.
 | password length L | `Main.java` `PASSWORD_LENGTH` | `5` | keyspace = N^L; the live stress test uses L=6 |
 | charset | `Main.java` `CHARSET` | `a-z0-9` | 36 characters by default |
 | `PORT` | `src/main/java/Main.java` | `5000` | Coordinator listen port |
+| `MONITOR_PORT` | `coordinator/CoordinatorServer.java` | `5001` | Live web dashboard (bonus A); a busy port disables the dashboard, not the run |
 | `LEASE_DURATION` | `Main.java` | `10_000` ms | Lease before a chunk is requeued if the worker is unresponsive |
 | `TARGET_CHUNK_COUNT` | `Main.java` | `30` | Chunk size is rounded up (ceiling), producing exactly 30 chunks |
 | `host`, `port` | `WorkerClient` args 1–2 | `127.0.0.1`, `5000` | Pass coordinator IP/port |
@@ -308,6 +311,33 @@ target, so a wrong candidate can never "win".
 
 The only reason to run `./build.sh` is that you changed *code* (not the
 target) — it re-compiles, rebuilds the jar, and syncs the USB bundle.
+
+## Live monitoring dashboard (bonus A)
+
+The coordinator also runs a **read-only web dashboard** on port
+`5001` (`MonitorServer`, JDK's own `com.sun.net.httpserver` — no extra
+dependency). Start `Main` and open:
+
+```text
+http://127.0.0.1:5001          (same machine)
+http://<coordinator-ip>:5001   (other devices on the LAN)
+```
+
+The page refreshes itself every second from `GET /stats` (plain JSON +
+fetch, no framework) and shows:
+
+- **Run strip** — target, elapsed time, aggregate throughput (H/s of
+  *accepted* work), keyspace % searched, chunks done/total, the found
+  password once it appears.
+- **Device table** — per worker: health (green `alive` / red `dead`,
+  from the same heartbeat window as the dead-worker sweep), device
+  label, IP, hostname, thread count, active chunk id (from the last
+  HEARTBEAT), candidates + chunks accepted, and live H/s since join.
+
+It is a pure observer: no state is mutated, so opening or closing the
+browser (and the coordinator) never influences the run. If port 5001
+is already taken, the coordinator logs it and runs without the
+dashboard.
 
 ## Protocol
 
@@ -442,6 +472,9 @@ Use this for local or two-laptop testing:
       `Worker … declared dead: no heartbeat for … ms` and
       `Requeued chunk … from dead worker …` within ~7 s, and the surviving
       worker completes the reclaimed chunk; the run still ends `FOUND`.
+- [ ] Dashboard (bonus A): `http://127.0.0.1:5001` shows the connected
+      devices with their status, per-device and aggregate H/s, and the
+      keyspace %; it updates live while the run is in flight.
 
 ## Code review findings
 

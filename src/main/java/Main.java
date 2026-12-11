@@ -33,7 +33,7 @@ public class Main {
 
     // Target number of chunks. Chunk size is rounded up so the coordinator
     // creates exactly this many chunks.
-    private static final long TARGET_CHUNK_COUNT = 30L;
+    private static final long TARGET_CHUNK_COUNT = 100L;
 
     public static void main(String[] args) {
 

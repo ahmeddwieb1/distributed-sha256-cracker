@@ -75,6 +75,12 @@ public class CoordinatorServer implements AutoCloseable {
      *  missed pings at the worker's 2 s interval). Must stay above the
      *  worker's heartbeat interval. */
     private static final long HEARTBEAT_DEAD_AFTER_MS = 7_000;
+    /** Live monitoring dashboard port (bonus A); read-only, separate from
+     *  the worker protocol port. */
+    private static final int MONITOR_PORT = 5001;
+
+    /** The optional monitoring dashboard; null when its port is taken. */
+    private MonitorServer monitorServer;
 
     /**
      * @param config run keyspace (charset + length N^L); forwarded to every
@@ -110,6 +116,26 @@ public class CoordinatorServer implements AutoCloseable {
         // the pool that will run one handler per worker connection.
         this.serverSocket = new ServerSocket(port);
         this.clientPool = Executors.newCachedThreadPool();
+
+        // Bonus A: start the read-only monitoring dashboard next to the
+        // protocol port. A busy monitor port must not kill a run - just
+        // log it and continue without the dashboard.
+        try {
+            this.monitorServer = new MonitorServer(
+                    MONITOR_PORT,
+                    this.workerRegistry,
+                    this.chunkManager,
+                    this.runStats,
+                    this.coordinatorState,
+                    this.startWallTimeNs,
+                    this.config,
+                    this.totalCandidates
+            );
+        } catch (IOException e) {
+            System.err.printf(
+                    "[Coordinator] Monitoring dashboard disabled: port %d unavailable (%s)%n",
+                    MONITOR_PORT, e.getMessage());
+        }
     }
 
     /**
@@ -135,6 +161,11 @@ public class CoordinatorServer implements AutoCloseable {
         System.out.println("Coordinator listening on port "+ serverSocket.getLocalPort());
         // Start detecting dead workers (expired leases) immediately.
         startLeaseScheduler();
+        // Bonus A: the dashboard mirrors state, so it is fine to start
+        // any time after construction.
+        if (monitorServer != null) {
+            monitorServer.start();
+        }
         try {
             while (running) {
                 Socket clientSocket = serverSocket.accept();
@@ -230,6 +261,11 @@ public class CoordinatorServer implements AutoCloseable {
 
         activeConnections.clear();
         activeHandlers.clear();
+
+        // The dashboard is just a viewer: stop it when the run is over.
+        if (monitorServer != null) {
+            monitorServer.close();
+        }
 
         System.out.println("[Coordinator] Shutdown complete.");
     }

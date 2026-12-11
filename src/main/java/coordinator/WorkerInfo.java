@@ -15,6 +15,10 @@ public class WorkerInfo {
     int threadCount;
     /** Peer address of the worker's TCP connection. */
     String remoteAddress;
+    /** Wall clock (ms) at which this worker registered; the base of the
+     *  per-device throughput (candidates / time-since-join) on the
+     *  monitoring dashboard. */
+    final long registeredAtMs;
     /** Wall clock (ms) of the last HEARTBEAT received; 0 until the first one. */
     volatile long lastHeartbeatMs;
     /** Chunk the worker is hashing right now, per its latest HEARTBEAT (-1 = idle). */
@@ -53,6 +57,7 @@ public class WorkerInfo {
         // The worker counts as "last heard" at registration, so the
         // dead check has a full dead-after window before the first
         // expected HEARTBEAT (which arrives ~2 s in) can be missed.
+        this.registeredAtMs = System.currentTimeMillis();
         this.lastHeartbeatMs = System.currentTimeMillis();
         this.activeChunkId = -1;
         this.activeGeneration = 0;
@@ -96,6 +101,10 @@ public class WorkerInfo {
 
     public void setRemoteAddress(String remoteAddress) {
         this.remoteAddress = remoteAddress;
+    }
+
+    public long getRegisteredAtMs() {
+        return registeredAtMs;
     }
 
     public long getLastHeartbeatMs() {

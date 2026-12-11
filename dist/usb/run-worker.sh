@@ -2,11 +2,13 @@
 # Runs the distributed-cracker worker on a machine with no Java installed.
 #
 # Usage:
-#   ./setup.sh            (extract the bundled JDK once)
 #   ./run-worker.sh <coordinator-ip> [port] [threads] [device-label]
+#     e.g. ./run-worker.sh 192.168.1.17 5000
 #     e.g. ./run-worker.sh 192.168.1.17 5000 8 LAPTOP
 #     (omit threads to use all available cores;
 #      device-label tags the worker in the coordinator's logs/summary)
+#
+# The bundled JDK is extracted automatically on first run.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,7 +42,7 @@ if [ -z "$JDK" ]; then
 fi
 
 if [ "$#" -lt 1 ]; then
-    echo "Usage: $0 <coordinator-ip> [port]" >&2
+    echo "Usage: $0 <coordinator-ip> [port] [threads] [device-label]" >&2
     echo "Example: $0 192.168.1.17 5000" >&2
     exit 1
 fi
@@ -48,7 +50,7 @@ fi
 HOST="$1"
 PORT="${2:-5000}"
 THREADS="${3:-}"
-DEVICE="${4:-LAPTOP}"
+DEVICE="${4:-}"
 
 # Quick reachability check before starting
 if command -v nc >/dev/null 2>&1; then
@@ -57,5 +59,16 @@ if command -v nc >/dev/null 2>&1; then
     fi
 fi
 
-echo "Starting worker -> $HOST:$PORT"
-exec "$JDK/bin/java" -cp "$DIR/ds-cracker.jar" worker.WorkerClient "$HOST" "$PORT" $THREADS "$DEVICE"
+echo "Starting worker -> $HOST:$PORT (threads=${THREADS:-all}, device=${DEVICE:-auto-label})"
+
+# Worker args are positional: host [port] [threads] [device].
+# Only pass optional args when they are provided, otherwise the positions
+# shift and "LAPTOP" would land in the thread-count slot.
+if [ -n "$THREADS" ]; then
+    if [ -n "$DEVICE" ]; then
+        exec "$JDK/bin/java" -cp "$DIR/ds-cracker.jar" worker.WorkerClient "$HOST" "$PORT" "$THREADS" "$DEVICE"
+    else
+        exec "$JDK/bin/java" -cp "$DIR/ds-cracker.jar" worker.WorkerClient "$HOST" "$PORT" "$THREADS"
+    fi
+fi
+exec "$JDK/bin/java" -cp "$DIR/ds-cracker.jar" worker.WorkerClient "$HOST" "$PORT"
