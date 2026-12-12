@@ -41,6 +41,14 @@ import java.util.concurrent.Executors;
 public class MonitorServer implements AutoCloseable {
 
     private final HttpServer server;
+    /**
+     * Dedicated executor for the dashboard's HTTP threads. The JDK's
+     * HttpServer does NOT shut down a custom executor when stop() is
+     * called (unlike its auto-created default), so we own its shutdown
+     * here - otherwise these non-daemon threads would keep the JVM alive
+     * after the run finishes.
+     */
+    private final java.util.concurrent.ExecutorService httpExecutor;
     private final WorkerRegistry workerRegistry;
     private final ChunkManager chunkManager;
     private final RunStats runStats;
@@ -75,10 +83,11 @@ public class MonitorServer implements AutoCloseable {
         this.totalCandidates = totalCandidates;
 
         server = HttpServer.create(new InetSocketAddress(port), 0);
+        this.httpExecutor = Executors.newFixedThreadPool(2);
         server.createContext("/", this::handleIndex);
         server.createContext("/stats", this::handleStats);
         // A few threads are plenty: the dashboard issues one tiny GET/s.
-        server.setExecutor(Executors.newFixedThreadPool(2));
+        server.setExecutor(httpExecutor);
     }
 
     /**
@@ -186,11 +195,24 @@ public class MonitorServer implements AutoCloseable {
     }
 
     /**
-     * Stops the HTTP listener (idempotent enough for close() to call).
+     * Stops the HTTP listener and its worker threads (idempotent enough
+     * for close() to call). The executor is the JDK HttpServer's custom
+     * pool, which stop() does not drain for us, so we shut it down
+     * explicitly; otherwise its non-daemon threads keep the JVM alive
+     * after the run finishes.
      */
     @Override
     public void close() {
         server.stop(0);
+        httpExecutor.shutdown();
+        try {
+            if (!httpExecutor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                httpExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            httpExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
