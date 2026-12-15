@@ -181,19 +181,24 @@ near the top of the script.
 
 ### Windows worker (`dist/usb/run-worker.ps1`)
 
-Twin of `dist/usb/run-worker.sh` for Windows worker laptops that have Java 21.
-Copy `ds-cracker.jar` + `run-worker.ps1` to the machine, then:
+Twin of `dist/usb/run-worker.sh` — the **bundled-JDK trick works on Windows
+too**. A "bundled JDK" is just a folder containing `bin\java(.exe)`; on Linux
+`run-worker.sh` extracts one from a `.tar.gz`, on Windows `run-worker.ps1`
+extracts the portable **`.zip`** (e.g. `corretto-21.0.7-windows-x64.zip`) next
+to the script on first run. No installer, no admin, no PATH change. Copy the
+USB `ds-worker` folder to the machine, then (PowerShell, from that folder):
 
 ```powershell
-# from the folder containing ds-cracker.jar
 .\run-worker.ps1 <coordinator-ip> 5000                 # all cores
 .\run-worker.ps1 <coordinator-ip> 5000 8 LAPTOP-B      # 8 threads, label
 ```
 
-It TCP-probes the coordinator first (the `nc` check), then runs
-`java -cp ds-cracker.jar worker.WorkerClient …`. (The Linux/USB bundle's
-bundled-JDK trick does not transfer; a Windows worker needs a JDK 21 on PATH,
-e.g. Amazon Corretto.)
+Lookup order: bundled JDK next to the script → auto-extract the bundled zip →
+fall back to any `java` on PATH. It TCP-probes the coordinator first (the `nc`
+check), then runs `java -cp ds-cracker.jar worker.WorkerClient …`. If you want
+to add the Windows JDK to the USB, drop an Amazon Corretto *portable zip*
+(`corretto-21.0.7-windows-x64.zip`) into the `ds-worker` folder (Linux uses the
+`.tar.gz`; both come from the same Corretto download page).
 
 ### IntelliJ IDEA
 
