@@ -52,10 +52,7 @@ public class WorkerClient implements AutoCloseable {
 
     /** Sentinel placed in the inbox when the coordinator closed the
      *  connection (as opposed to an explicit ABORT message). */
-    private static final Message POISON = new Message(
-            MessageType.ABORT,
-            "run-ended",
-            JsonNodeFactory.instance.objectNode());
+    private static final Message POISON = new Message(MessageType.ABORT, "run-ended", JsonNodeFactory.instance.objectNode());
 
     private final Socket socket;
     /** Line reader over the socket; null on EOF (connection closed). */

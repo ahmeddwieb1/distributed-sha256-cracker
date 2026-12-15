@@ -94,6 +94,8 @@ Additional files:
 - `pom.xml` — Maven build, Java 21, Jackson 2.17.2
 - `dist/ds-cracker.jar` — self-contained jar (gitignored build artifact)
 - `dist/README-LAN-TEST.md` — two-laptop LAN test runbook
+- `build.ps1` — Windows (PowerShell) twin of `./build.sh`
+- `dist/usb/run-worker.ps1` — Windows worker launcher (twin of `run-worker.sh`)
 
 ## Requirements
 
@@ -154,6 +156,44 @@ java -cp dist/ds-cracker.jar worker.WorkerClient 127.0.0.1 5000
 
 `Main` is in the default package, so run the jar with `-cp`; `java -jar` cannot
 select it.
+
+### Windows build (`build.ps1`)
+
+`build.sh` is POSIX/bash; `build.ps1` is its Windows twin — same steps
+(compile with `javac`, stage classes + the three Jackson jars, `jar --create`,
+optional md5-verified bundle sync via `$UsbDir`). On a Windows machine with the
+project source and a JDK 21 on PATH:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+Requirements (one-time): the three Jackson 2.17.2 jars under
+`%USERPROFILE%\.m2\repository\com\fasterxml\jackson\core` (let Maven or
+IntelliJ resolve the dependencies once). To enable the same md5 bundle sync
+`build.sh` does for the USB stick, set `$UsbDir = "D:\Ventoy\ds-worker"`
+near the top of the script.
+
+> In practice you usually **build once on Linux** with `./build.sh` and copy
+> the jar to every worker (USB stick, `scp`, share). The build tooling is
+> platform-specific, but the jar is a plain classpath artifact: identical
+> `java -cp` commands on Linux, Windows, macOS, and Termux.
+
+### Windows worker (`dist/usb/run-worker.ps1`)
+
+Twin of `dist/usb/run-worker.sh` for Windows worker laptops that have Java 21.
+Copy `ds-cracker.jar` + `run-worker.ps1` to the machine, then:
+
+```powershell
+# from the folder containing ds-cracker.jar
+.\run-worker.ps1 <coordinator-ip> 5000                 # all cores
+.\run-worker.ps1 <coordinator-ip> 5000 8 LAPTOP-B      # 8 threads, label
+```
+
+It TCP-probes the coordinator first (the `nc` check), then runs
+`java -cp ds-cracker.jar worker.WorkerClient …`. (The Linux/USB bundle's
+bundled-JDK trick does not transfer; a Windows worker needs a JDK 21 on PATH,
+e.g. Amazon Corretto.)
 
 ### IntelliJ IDEA
 
@@ -250,10 +290,39 @@ cd /media/<user>/Ventoy/ds-worker
 ./run-worker.sh <laptop-A-ip> 5000            # bundled JDK, no install
 # or, if Java 21 is installed:
 java -cp ds-cracker.jar worker.WorkerClient <laptop-A-ip> 5000 4 LAPTOP
+# Windows worker laptop (PowerShell, Java 21 installed):
+java -cp ds-cracker.jar worker.WorkerClient <laptop-A-ip> 5000 8 LAPTOP-B
+# or use the bundled launcher script (dist/usb/run-worker.ps1):
+.\run-worker.ps1 <laptop-A-ip> 5000 8 LAPTOP-B
 ```
 
 Use the real Wi-Fi/LAN IP, not `127.0.0.1`, a Docker bridge IP (`172.x`), or a
 minikube IP (`192.168.49.x`).
+
+#### Scaling to many workers
+
+The coordinator is client–server by design: it accepts unlimited connections
+(CoordinatorServer:172-194), one handler thread per connection, and hands out
+pull-based `REQUEST_CHUNK` work. **Adding workers changes nothing in the code
+or the build** — just start another worker on every extra machine, all
+pointing at the coordinator's IP:
+
+```bash
+# worker 1
+java -cp ds-cracker.jar worker.WorkerClient 192.168.1.17 5000 4 "LAPTOP-B"
+# worker 2 (any other machine, same jar, any time — even mid-run)
+java -cp ds-cracker.jar worker.WorkerClient 192.168.1.17 5000 8 "LAPTOP-C"
+```
+
+Notes:
+
+- With the default 30 chunks, up to 30 workers work in parallel; extras
+  alternate between work and `WAIT`+sleep(500) (WorkerClient:450-455).
+- Watch the whole cluster live at `http://<coordinator-ip>:5001` (bonus A).
+- Only one `Main` may run (port 5000): `ss -ltnp | grep :5000` + `kill <pid>`
+  if you hit `BindException`.
+- `kill -9` any worker mid-run to demo fault tolerance: within ~7 s it is
+  declared dead and its exact chunk is requeued to a surviving worker.
 
 ## Configuration
 
@@ -289,7 +358,7 @@ worker side ever needs to change.
 | `MONITOR_PORT` | `coordinator/CoordinatorServer.java` | `5001` | Live web dashboard (bonus A); a busy port disables the dashboard, not the run |
 | `LEASE_DURATION` | `Main.java` | `10_000` ms | Lease before a chunk is requeued if the worker is unresponsive |
 | `TARGET_CHUNK_COUNT` | `Main.java` | `30` | Chunk size is rounded up (ceiling), producing exactly 30 chunks |
-| `host`, `port` | `WorkerClient` args 1–2 | `127.0.0.1`, `5000` | Pass coordinator IP/port |
+| `host`, `port` | `WorkerClient` args 1–2 | `127.0.0.1`, `5000` | Pass coordinator IP/port (same flags on every OS) |
 | `threadCount` | `WorkerClient` arg 3 | all cores (`availableProcessors()`) | Hashing threads, e.g. `worker.WorkerClient <ip> <port> 4` |
 | `deviceType` | `WorkerClient` arg 4 | `LAPTOP` | Free-form label shown in coordinator logs + run summary (e.g. `DESKTOP`, `PHONE`); `PHONE`/`TABLET`/`MOBILE` ⇒ treated as a mobile worker (bonus B) |
 | `mobile` | `WorkerClient` arg 5 | `false` | `true` ⇒ register as low-capability; the coordinator gives 1/5-size chunks (bonus B, dynamic chunk sizing) |
